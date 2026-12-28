@@ -382,6 +382,14 @@ impl DiagnosticsHandle {
         self.server_trace_epoch.load(AtomicOrdering::Acquire)
     }
 
+    pub(crate) fn trace_epoch_arc(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.trace_epoch)
+    }
+
+    pub(crate) fn server_trace_epoch_arc(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.server_trace_epoch)
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision.load(AtomicOrdering::Acquire)
     }
@@ -450,11 +458,12 @@ impl DiagnosticsHandle {
 
     /// Drop captured server trace records without changing the capture flag.
     /// The epoch bump makes the net thread clear its authoritative ring too,
-    /// so a mirror cannot restore records from before the clear.
+    /// so a mirror cannot restore records from before the clear. The client
+    /// capture epoch is untouched: server-only clears leave client marks and
+    /// the render hook window alone.
     pub fn clear_server_trace_records(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.clear_server_trace_records();
-        state.bump_trace_epoch(&self.trace_epoch);
         state.bump_server_trace_epoch(&self.server_trace_epoch);
         drop(state);
         self.bump_revision();
@@ -525,6 +534,22 @@ impl DiagnosticsHandle {
         }
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.trace_capture {
+            state.trace_marks.apply_phase(phase, at_us);
+        }
+    }
+
+    /// Apply one client stage phase only if capture is still on in the same
+    /// capture window `expected_epoch`. The epoch check is under the state
+    /// lock, so a hook from an old window cannot write marks after a clear or
+    /// a capture toggle even if it runs before the render loop resyncs.
+    pub fn apply_trace_phase_if_epoch(&self, phase: TracePhase, at_us: u64, expected_epoch: u64) {
+        if !self.capture_flag.load(AtomicOrdering::Acquire)
+            || self.trace_epoch.load(AtomicOrdering::Acquire) != expected_epoch
+        {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.trace_capture && state.trace_epoch == expected_epoch {
             state.trace_marks.apply_phase(phase, at_us);
         }
     }
@@ -906,6 +931,10 @@ impl Client {
         let mut client_net =
             payload_delivery(ClientNet::new(net_config, 0)?.with_extra_cert_pins(cert_hashes));
         client_net.connect(remote, 0)?;
+        client_net.set_trace_epoch_sources(
+            self.diagnostics.trace_epoch_arc(),
+            self.diagnostics.server_trace_epoch_arc(),
+        );
 
         // One per `connect`: the session's shared state, wake fd included.
         let ctl =
@@ -1566,8 +1595,10 @@ mod diagnostics_tests {
         assert!(handle.trace_samples().is_empty());
         handle.clear_trace_samples();
         let epoch = handle.trace_epoch();
+        let server_epoch = handle.server_trace_epoch();
         handle.clear_server_trace_records();
-        assert!(handle.trace_epoch() != epoch);
+        assert_eq!(handle.trace_epoch(), epoch);
+        assert!(handle.server_trace_epoch() != server_epoch);
         assert!(
             handle.is_trace_capturing(),
             "clearing server records preserves capture"
@@ -1577,6 +1608,44 @@ mod diagnostics_tests {
         assert_eq!(
             handle.capture_flag().load(AtomicOrdering::Acquire),
             handle.is_trace_capturing()
+        );
+    }
+
+    #[test]
+    fn clearing_server_trace_records_leaves_client_trace_epoch_and_marks_alone() {
+        let handle = DiagnosticsHandle::default();
+        handle.set_trace_capture(true);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 5,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        handle.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 5,
+                decoder: TraceDecoder::CpuTile,
+            },
+            180,
+        );
+        let trace_epoch = handle.trace_epoch();
+        let server_epoch = handle.server_trace_epoch();
+        handle.clear_server_trace_records();
+        assert_eq!(
+            handle.trace_epoch(),
+            trace_epoch,
+            "clearing server records must not reset the client trace window"
+        );
+        assert_ne!(handle.server_trace_epoch(), server_epoch);
+        assert!(
+            handle.is_trace_capturing(),
+            "server clear preserves capture"
+        );
+        assert_eq!(
+            handle.trace_stages_for(5).decode_us,
+            Some(80),
+            "client stage marks survive a server-only clear"
         );
     }
 

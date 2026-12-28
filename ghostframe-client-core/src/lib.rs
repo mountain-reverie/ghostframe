@@ -532,6 +532,21 @@ impl ClientCore {
         self.trace_marks.apply_phase(phase, at_us);
     }
 
+    /// Set the capture-window generation of the client mark table. Changing
+    /// it clears marks from the old window; marks recorded afterwards belong
+    /// to the new generation.
+    pub fn set_trace_mark_generation(&mut self, generation: u64) {
+        self.trace_marks.set_generation(generation);
+    }
+
+    /// Set the capture-window generation of the server trace ring. Changing
+    /// it clears records from the old window, including any partially
+    /// buffered trace frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_server_trace_generation(&mut self, generation: u64) {
+        self.stats.set_trace_generation(generation);
+    }
+
     /// Drop in-flight client stage marks without changing the capture flag.
     pub fn clear_trace_marks(&mut self) {
         self.trace_marks.clear();

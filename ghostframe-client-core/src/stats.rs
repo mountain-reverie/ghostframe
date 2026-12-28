@@ -246,6 +246,9 @@ pub struct ClientStats {
     /// skipped so old data cannot enter the new diagnostic snapshot.
     #[cfg(not(target_arch = "wasm32"))]
     skip_partial_trace: bool,
+    /// Capture window the current server trace records belong to.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_generation: u64,
 }
 
 impl ClientStats {
@@ -266,6 +269,8 @@ impl ClientStats {
             trace_records: crate::trace::FixedRing::new(crate::trace::SERVER_TRACE_RING_CAPACITY),
             #[cfg(not(target_arch = "wasm32"))]
             skip_partial_trace: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_generation: 0,
         }
     }
 
@@ -309,6 +314,17 @@ impl ClientStats {
         if self.trace_capture && self.buffered_trace_frame() {
             self.skip_partial_trace = true;
         }
+    }
+
+    /// Move the server trace ring to `generation`, clearing records from an
+    /// older capture window. A no-op when the generation is unchanged.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_trace_generation(&mut self, generation: u64) {
+        if self.trace_generation == generation {
+            return;
+        }
+        self.trace_generation = generation;
+        self.clear_server_trace_records();
     }
 
     /// Append an event to the newest matching entry, ignoring duplicates,
