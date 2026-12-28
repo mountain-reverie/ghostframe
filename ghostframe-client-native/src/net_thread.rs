@@ -473,9 +473,9 @@ fn mirror_server_trace_records(
         if state.server_trace_epoch != *seen_epoch {
             *seen_epoch = state.server_trace_epoch;
             // The shared server ring was cleared or a new capture window
-            // started; clear the net thread's authoritative ring before any
-            // copy so old records can never be restored into the snapshot.
-            client_net.clear_server_trace_records();
+            // started; move the author core ring to the new generation so
+            // old records drop while records received after the clear stay.
+            client_net.set_server_trace_generation(state.server_trace_epoch);
         }
         if !state.trace_capture {
             if !state.server_trace_records.is_empty() {
@@ -514,14 +514,12 @@ fn mirror_client_trace_marks_from(
         if state.trace_epoch != *seen_epoch {
             *seen_epoch = state.trace_epoch;
             // The shared marks were cleared or a new capture window started.
-            // Clear the core's authoritative marks too so a later pass cannot
-            // copy marks from before the clear back into the snapshot.
-            client_net.clear_trace_marks();
-            if !state.trace_marks.is_empty() {
-                state.trace_marks.clear();
-                changed = true;
-            }
-        } else if state.trace_capture {
+            // Move the core's authoritative table to the new generation:
+            // marks from the old window are dropped, marks recorded after
+            // the clear are kept.
+            client_net.set_trace_mark_generation(state.trace_epoch);
+        }
+        if state.trace_capture {
             if state.trace_marks.merge_from(client_net.trace_marks()) {
                 changed = true;
             }
@@ -762,18 +760,18 @@ fn run_loop(l: Loop<'_>) -> Result<(), NetExit> {
                             );
                         }
                         Ok(NetCommand::ClearServerTraceRecords) => {
-                            client_net.clear_server_trace_records();
+                            // The shared ring and epoch were already updated
+                            // by `DiagnosticsHandle::clear_server_trace_records`.
+                            // Align the core to that generation instead of
+                            // clearing unconditionally, so a record received
+                            // after the clear is not dropped here.
+                            client_net
+                                .set_server_trace_generation(diagnostics.server_trace_epoch());
                             mirror_server_trace_records(
                                 client_net,
                                 diagnostics,
                                 capture_flag,
                                 &mut seen_server_trace_epoch,
-                            );
-                            mirror_client_trace_marks_from(
-                                client_net,
-                                diagnostics,
-                                capture_flag,
-                                &mut seen_client_trace_epoch,
                             );
                         }
                         Ok(NetCommand::Shutdown) => return Ok(()),
@@ -1691,6 +1689,108 @@ mod tests {
                 .unwrap()
                 .server_trace_records
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn post_clear_marks_survive_the_lazy_mirror_sync() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+
+        let (mut client_net, _base) = connecting_client();
+        let handle = crate::DiagnosticsHandle::default();
+        let flag = handle.capture_flag();
+        handle.set_trace_capture(true);
+        let mut seen_epoch = handle.trace_epoch();
+        client_net.set_trace_capture(true, 0);
+        client_net
+            .set_trace_epoch_sources(handle.trace_epoch_arc(), handle.server_trace_epoch_arc());
+        mirror_client_trace_marks_from(&mut client_net, &handle, &flag, &mut seen_epoch);
+        client_net.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 9,
+                decoder: TraceDecoder::CpuTile,
+            },
+            50,
+        );
+        client_net.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 9,
+                decoder: TraceDecoder::CpuTile,
+            },
+            70,
+        );
+        mirror_client_trace_marks_from(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert_eq!(handle.trace_stages_for(9).decode_us, Some(20));
+
+        handle.clear_trace_marks();
+        // Marks recorded after the clear, before the next mirror pass, belong
+        // to the new capture window and must survive the epoch sync.
+        handle.apply_trace_phase(TracePhase::RenderStart { frame_seq: 8 }, 200);
+        client_net.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        client_net.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            180,
+        );
+        mirror_client_trace_marks_from(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert_eq!(
+            handle.trace_stages_for(7).decode_us,
+            Some(80),
+            "core marks applied after clear survive the mirror"
+        );
+        assert_eq!(handle.trace_mark_count(), 2, "old frame 9 stays cleared");
+        assert_eq!(
+            handle.trace_stages_for(9).decode_us,
+            None,
+            "pre-clear marks are not restored"
+        );
+    }
+
+    #[test]
+    fn server_records_received_after_clear_survive_the_lazy_mirror_sync() {
+        use ghostframe_client_core::trace::ServerTraceEntry;
+        use ghostframe_protocol::trace::{ServerTraceRecord, TraceRecordWire};
+
+        let (mut client_net, _base) = connecting_client();
+        let handle = crate::DiagnosticsHandle::default();
+        let flag = handle.capture_flag();
+        handle.set_trace_capture(true);
+        let mut seen_epoch = handle.server_trace_epoch();
+        client_net.set_trace_capture(true, 0);
+        client_net
+            .set_trace_epoch_sources(handle.trace_epoch_arc(), handle.server_trace_epoch_arc());
+        let record = |frame_seq| ServerTraceRecord {
+            frame_seq,
+            input_echo: 900,
+            echo_source: 1,
+            capture_us: 5,
+            stages: [10, 20],
+            ..Default::default()
+        };
+        let first = record(17);
+        client_net.handle_server_stream(&TraceRecordWire::from_record(&first).encode_frame(), 0);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records,
+            vec![ServerTraceEntry::new(first)]
+        );
+
+        handle.clear_server_trace_records();
+        let second = record(18);
+        client_net.handle_server_stream(&TraceRecordWire::from_record(&second).encode_frame(), 0);
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_epoch);
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records,
+            vec![ServerTraceEntry::new(second)],
+            "a record received after clear survives the epoch sync"
         );
     }
 

@@ -262,6 +262,10 @@ fn duration_us(start: Option<u64>, end: Option<u64>) -> Option<u32> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FrameTraceMarks {
     entries: Vec<FrameTraceMark>,
+    /// Capture window these entries belong to (native only: the net thread
+    /// advances it from the shared diagnostics epoch so a lazy clear drops
+    /// old-window marks without dropping marks recorded after the clear).
+    generation: u64,
 }
 
 impl FrameTraceMarks {
@@ -274,6 +278,20 @@ impl FrameTraceMarks {
     }
 
     pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Move this table to `generation`, clearing entries from an older
+    /// window. A no-op when the generation is unchanged.
+    pub fn set_generation(&mut self, generation: u64) {
+        if self.generation == generation {
+            return;
+        }
+        self.generation = generation;
         self.entries.clear();
     }
 

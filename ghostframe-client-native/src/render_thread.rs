@@ -171,17 +171,18 @@ fn withdraw_unacquired(published: &Mutex<Option<PublishedFrame>>, renderer: &mut
 fn make_trace_hook(
     diagnostics: &crate::DiagnosticsHandle,
     clock_base: Instant,
+    expected_epoch: u64,
 ) -> Box<dyn FnMut(TracePhase)> {
     let diagnostics = diagnostics.clone();
     Box::new(move |phase| {
-        if !diagnostics.is_trace_capturing_fast() {
+        if !diagnostics.is_trace_capturing_fast() || diagnostics.trace_epoch() != expected_epoch {
             return;
         }
         let at_us = Instant::now()
             .saturating_duration_since(clock_base)
             .as_micros()
             .min(u128::from(u64::MAX)) as u64;
-        diagnostics.apply_trace_phase(phase, at_us);
+        diagnostics.apply_trace_phase_if_epoch(phase, at_us, expected_epoch);
     })
 }
 
@@ -203,7 +204,9 @@ fn sync_trace_hook(
         return;
     }
     match desired {
-        Some(_) => renderer.set_trace_hook(Some(make_trace_hook(diagnostics, clock_base))),
+        Some(epoch) => {
+            renderer.set_trace_hook(Some(make_trace_hook(diagnostics, clock_base, epoch)))
+        }
         None => renderer.set_trace_hook(None),
     }
     installed_epoch.set(desired);
@@ -1480,6 +1483,34 @@ mod tests {
             None,
             "the stale frame must not emit render marks"
         );
+    }
+
+    #[test]
+    fn a_stale_trace_hook_cannot_emit_into_a_new_capture_window() {
+        use ghostframe_client_core::trace::TracePhase;
+        let handle = crate::DiagnosticsHandle::default();
+        handle.set_trace_capture(true);
+        let base = Instant::now();
+        let mut hook = make_trace_hook(&handle, base, handle.trace_epoch());
+        hook(TracePhase::RenderStart { frame_seq: 7 });
+        assert_eq!(handle.trace_mark_count(), 1);
+
+        handle.clear_trace_marks();
+        assert_eq!(handle.trace_mark_count(), 0);
+        hook(TracePhase::RenderEnd { frame_seq: 7 });
+        hook(TracePhase::PresentStart { frame_seq: 7 });
+        hook(TracePhase::PresentEnd { frame_seq: 7 });
+        assert_eq!(
+            handle.trace_mark_count(),
+            0,
+            "a hook from the previous capture window must not apply phases: {:?}",
+            handle.trace_stages_for(7)
+        );
+        assert_eq!(handle.trace_stages_for(7).render_us, None);
+
+        let mut current = make_trace_hook(&handle, base, handle.trace_epoch());
+        current(TracePhase::RenderStart { frame_seq: 8 });
+        assert_eq!(handle.trace_mark_count(), 1, "the new window's hook works");
     }
 
     #[test]
