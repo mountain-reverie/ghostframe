@@ -274,6 +274,15 @@ pub struct ClientCore {
     trace_capture: bool,
     /// Bounded per-frame stage marks collected only while capturing.
     trace_marks: trace::FrameTraceMarks,
+    /// Shared capture epoch for native mark writes; read before each mark so
+    /// a clear during an event drain drops old-window marks only and keeps
+    /// marks recorded after the clear.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_mark_epoch: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    /// Browser-side microsecond clock for inline decode timing; the wasm core
+    /// has no std `Instant`, so the app installs its `performance.now` clock.
+    #[cfg(target_arch = "wasm32")]
+    trace_clock: Option<fn() -> u64>,
     /// Bounded ring of presented input trace samples while capturing.
     pub(crate) trace_samples: Vec<trace::TraceSample>,
 }
@@ -314,6 +323,10 @@ impl ClientCore {
             stats: ClientStats::new(now_us),
             trace_capture: false,
             trace_marks: trace::FrameTraceMarks::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_mark_epoch: None,
+            #[cfg(target_arch = "wasm32")]
+            trace_clock: None,
             trace_samples: Vec::new(),
         };
 
@@ -529,7 +542,19 @@ impl ClientCore {
         if !self.trace_capture {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_live_mark_generation();
         self.trace_marks.apply_phase(phase, at_us);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_trace_clock(&mut self, clock: fn() -> u64) {
+        self.trace_clock = Some(clock);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn trace_now_us(&self) -> Option<u64> {
+        self.trace_clock.map(|clock| clock())
     }
 
     /// Set the capture-window generation of the client mark table. Changing
@@ -538,6 +563,25 @@ impl ClientCore {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_trace_mark_generation(&mut self, generation: u64) {
         self.trace_marks.set_generation(generation);
+    }
+
+    /// Follow the shared diagnostics epoch before each mark so a clear that
+    /// lands during a datagram drain cannot discard marks recorded after it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_trace_mark_epoch_source(
+        &mut self,
+        source: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) {
+        self.trace_mark_epoch = Some(source);
+        self.sync_live_mark_generation();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_live_mark_generation(&mut self) {
+        if let Some(source) = &self.trace_mark_epoch {
+            let generation = source.load(std::sync::atomic::Ordering::Acquire);
+            self.trace_marks.set_generation(generation);
+        }
     }
 
     /// Set the capture-window generation of the server trace ring. Changing
@@ -560,6 +604,8 @@ impl ClientCore {
         codec: trace::TraceCodec,
     ) {
         if self.trace_capture {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.sync_live_mark_generation();
             self.trace_marks.note_datagram(frame_seq, now_us, codec);
         }
     }
@@ -571,6 +617,8 @@ impl ClientCore {
         codec: trace::TraceCodec,
     ) {
         if self.trace_capture {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.sync_live_mark_generation();
             self.trace_marks.note_ready(frame_seq, now_us, codec);
         }
     }

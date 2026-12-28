@@ -205,9 +205,9 @@ fn sync_trace_hook(
     }
     match desired {
         Some(epoch) => {
-            renderer.set_trace_hook(Some(make_trace_hook(diagnostics, clock_base, epoch)))
+            renderer.set_trace_hook(Some(make_trace_hook(diagnostics, clock_base, epoch)), epoch)
         }
-        None => renderer.set_trace_hook(None),
+        None => renderer.set_trace_hook(None, 0),
     }
     installed_epoch.set(desired);
 }
@@ -1115,18 +1115,22 @@ fn run_with_context(
                     pf.input_latency = echoes.presented(presented_at_us).into_iter().next_back();
                     if diagnostics.is_trace_capturing_fast()
                         && let Some(latency) = pf.input_latency
-                        && let Some(latch_us) = clock
+                    {
+                        let epoch = diagnostics.trace_epoch();
+                        if let Some(latch_us) = clock
                             .predicted_presentation_after(now_instant)
                             .and_then(|when| when.checked_duration_since(now_instant))
                             .and_then(|delay| u32::try_from(delay.as_micros()).ok())
-                    {
-                        diagnostics.apply_trace_phase(
-                            TracePhase::PresentLatch {
-                                frame_seq: latency.frame_seq,
-                                latch_us,
-                            },
-                            presented_at_us,
-                        );
+                        {
+                            diagnostics.apply_trace_phase_if_epoch(
+                                TracePhase::PresentLatch {
+                                    frame_seq: latency.frame_seq,
+                                    latch_us,
+                                },
+                                presented_at_us,
+                                epoch,
+                            );
+                        }
                     }
                     diagnostics.record_publish(&pf, presented_at_us);
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);

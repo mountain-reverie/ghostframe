@@ -13,6 +13,7 @@
 //! between tiles and H.264 frames depends on it). `TileDecoder` is stateful
 //! and must see all of them in order anyway.
 
+use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -126,47 +127,63 @@ fn decoded_frame_seq<P>(decoded: &Decoded<P>) -> Option<u32> {
     }
 }
 
-fn trace_decode_start(diagnostics: &DiagnosticsHandle, clock_base: Instant, frame_seq: u32) {
+fn trace_decode_start(
+    diagnostics: &DiagnosticsHandle,
+    clock_base: Instant,
+    frame_seq: u32,
+) -> Option<u64> {
     if !diagnostics.is_trace_capturing_fast() {
-        return;
+        return None;
     }
+    let epoch = diagnostics.trace_epoch();
     let at_us = Instant::now()
         .saturating_duration_since(clock_base)
         .as_micros()
         .min(u128::from(u64::MAX)) as u64;
-    diagnostics.apply_trace_phase(
+    diagnostics.apply_trace_phase_if_epoch(
         TracePhase::DecodeStart {
             frame_seq,
             decoder: TraceDecoder::CpuTile,
         },
         at_us,
+        epoch,
     );
+    Some(epoch)
 }
 
-fn trace_decode_end(diagnostics: &DiagnosticsHandle, clock_base: Instant, frame_seq: u32) {
-    if !diagnostics.is_trace_capturing_fast() {
+fn trace_decode_end(
+    diagnostics: &DiagnosticsHandle,
+    clock_base: Instant,
+    frame_seq: u32,
+    epoch: u64,
+) {
+    if !diagnostics.is_trace_capturing_fast() || diagnostics.trace_epoch() != epoch {
         return;
     }
     let at_us = Instant::now()
         .saturating_duration_since(clock_base)
         .as_micros()
         .min(u128::from(u64::MAX)) as u64;
-    diagnostics.apply_trace_phase(
+    diagnostics.apply_trace_phase_if_epoch(
         TracePhase::DecodeEnd {
             frame_seq,
             decoder: TraceDecoder::CpuTile,
         },
         at_us,
+        epoch,
     );
 }
 
 fn trace_decode_output<P>(
     diagnostics: &DiagnosticsHandle,
     clock_base: Instant,
+    epochs: &mut HashMap<u32, u64>,
     decoded: &Decoded<P>,
 ) {
-    if let Some(frame_seq) = decoded_frame_seq(decoded) {
-        trace_decode_end(diagnostics, clock_base, frame_seq);
+    if let Some(frame_seq) = decoded_frame_seq(decoded)
+        && let Some(epoch) = epochs.remove(&frame_seq)
+    {
+        trace_decode_end(diagnostics, clock_base, frame_seq, epoch);
     }
 }
 
@@ -280,8 +297,11 @@ impl Pump {
                 return;
             }
         }
-        if let Some(frame_seq) = cpu_decode_start(&ev, self.cdf53_on_gpu) {
-            trace_decode_start(&self.diagnostics, self.clock_base, frame_seq);
+        let mut decode_epochs = HashMap::new();
+        if let Some(frame_seq) = cpu_decode_start(&ev, self.cdf53_on_gpu)
+            && let Some(epoch) = trace_decode_start(&self.diagnostics, self.clock_base, frame_seq)
+        {
+            decode_epochs.insert(frame_seq, epoch);
         }
         let decoded: Option<Decoded<SlotRef>> = match self.slots.as_mut() {
             Some(slots) => self.decoder.decode_into(ev, slots),
@@ -295,7 +315,12 @@ impl Pump {
             }
             return;
         };
-        trace_decode_output(&self.diagnostics, self.clock_base, &decoded);
+        trace_decode_output(
+            &self.diagnostics,
+            self.clock_base,
+            &mut decode_epochs,
+            &decoded,
+        );
         deliver(
             &mut self.outbox,
             self.slots.as_mut(),
@@ -344,6 +369,7 @@ impl Pump {
         }
         let clock_base = self.clock_base;
         let mut first = None;
+        let mut decode_epochs = HashMap::new();
         let Pump {
             decoder,
             outbox,
@@ -360,11 +386,14 @@ impl Pump {
                     BatchStep::Out(d) => {
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
-                        trace_decode_output(diagnostics, clock_base, &d);
+                        trace_decode_output(diagnostics, clock_base, &mut decode_epochs, &d);
                         deliver(outbox, Some(&mut *slots), render_tx, render_gone, d, now);
                     }
                     BatchStep::DecodeStart { frame_seq } => {
-                        trace_decode_start(diagnostics, clock_base, frame_seq);
+                        if let Some(epoch) = trace_decode_start(diagnostics, clock_base, frame_seq)
+                        {
+                            decode_epochs.insert(frame_seq, epoch);
+                        }
                     }
                     BatchStep::BeforeReconstruct => {
                         if !outbox.held.is_empty() {
@@ -388,11 +417,14 @@ impl Pump {
                         };
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
-                        trace_decode_output(diagnostics, clock_base, &d);
+                        trace_decode_output(diagnostics, clock_base, &mut decode_epochs, &d);
                         deliver(outbox, None, render_tx, render_gone, d, now);
                     }
                     BatchStep::DecodeStart { frame_seq } => {
-                        trace_decode_start(diagnostics, clock_base, frame_seq);
+                        if let Some(epoch) = trace_decode_start(diagnostics, clock_base, frame_seq)
+                        {
+                            decode_epochs.insert(frame_seq, epoch);
+                        }
                     }
                     BatchStep::BeforeReconstruct => {
                         if !outbox.held.is_empty() {
@@ -1043,6 +1075,27 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn a_decode_end_from_an_old_capture_window_is_dropped() {
+        let diagnostics = DiagnosticsHandle::default();
+        diagnostics.set_trace_capture(true);
+        let base = Instant::now();
+        let old = trace_decode_start(&diagnostics, base, 7).expect("epoch captured");
+        diagnostics.clear_trace_marks();
+        trace_decode_end(&diagnostics, base, 7, old);
+        assert_eq!(
+            diagnostics.trace_mark_count(),
+            0,
+            "an old-window DecodeEnd must not enter the new capture window"
+        );
+        let current = trace_decode_start(&diagnostics, base, 8).expect("epoch captured");
+        trace_decode_end(&diagnostics, base, 8, current);
+        assert!(
+            diagnostics.trace_stages_for(8).decode_us.is_some(),
+            "the new window still records its decode"
+        );
+    }
+
     /// A queued batch reports each payload's decode start only when its own
     /// decode begins. Frame 1000 follows a heavy CDF 5/3 tile on the same tile
     /// (forcing that tile to flush first), so its start must be later than the
@@ -1305,7 +1358,7 @@ mod tests {
         let bound = 64;
         assert!(events.len() > bound);
         let mut dec = TileDecoder::new();
-        let mut want = std::collections::HashMap::new();
+        let mut want = HashMap::new();
         let mut one_at_a_time = 0;
         for ev in events.iter().cloned() {
             if let Some(CoreEvent::TileReady { tile_x, rgba, .. }) = dec.decode(ev) {
@@ -1339,7 +1392,7 @@ mod tests {
             "{} of {one_at_a_time}",
             got.len()
         );
-        let last: std::collections::HashMap<_, _> = got.into_iter().collect();
+        let last: HashMap<_, _> = got.into_iter().collect();
         assert_eq!(last, want);
     }
 

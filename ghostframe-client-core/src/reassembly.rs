@@ -21,6 +21,9 @@ use crate::pal_rle_decode::prevalidate_pal_rle;
 use crate::{ClientCore, MAX_FRAME_DIMENSION};
 use ghostframe_protocol::tile::TILE_SIZE;
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant as ClockInstant;
+
 /// A CDF 5/3 pass that passed validation, in the form it will be emitted.
 enum Cdf53Pass {
     Planes {
@@ -122,30 +125,63 @@ impl ClientCore {
         if self.decoder.is_none() {
             return events;
         }
+        if !self.trace_capture {
+            return match self.decoder.as_mut() {
+                Some(decoder) => events
+                    .into_iter()
+                    .filter_map(|event| decoder.decode(event))
+                    .collect(),
+                None => events,
+            };
+        }
         let mut out = Vec::with_capacity(events.len());
         for event in events {
-            if self.trace_capture
-                && let Event::TilePayload { frame_seq, .. } = &event
-            {
+            let payload = if let Event::TilePayload { frame_seq, .. } = &event {
+                #[cfg(not(target_arch = "wasm32"))]
+                let start = ClockInstant::now();
+                #[cfg(target_arch = "wasm32")]
+                let start = self.trace_now_us();
                 self.trace_marks.note_decode_start(
                     *frame_seq,
                     now_us,
                     crate::trace::TraceDecoder::CpuTile,
                 );
-            }
+                Some((*frame_seq, start))
+            } else {
+                None
+            };
             let decoded = self
                 .decoder
                 .as_mut()
                 .and_then(|decoder| decoder.decode(event));
             if let Some(decoded) = decoded {
-                if self.trace_capture
-                    && let Event::TileReady { frame_seq, .. } = &decoded
+                if let Some((frame_seq, start)) = payload
+                    && let Event::TileReady {
+                        frame_seq: ready_seq,
+                        ..
+                    } = &decoded
+                    && *ready_seq == frame_seq
                 {
-                    self.trace_marks.note_decode_end(
-                        *frame_seq,
-                        now_us,
-                        crate::trace::TraceDecoder::CpuTile,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let elapsed_us = Some(
+                        u64::try_from(
+                            ClockInstant::now()
+                                .saturating_duration_since(start)
+                                .as_micros(),
+                        )
+                        .unwrap_or(u64::MAX),
                     );
+                    #[cfg(target_arch = "wasm32")]
+                    let elapsed_us = start
+                        .zip(self.trace_now_us())
+                        .map(|(start, end)| end.saturating_sub(start));
+                    if let Some(elapsed_us) = elapsed_us {
+                        self.trace_marks.note_decode_end(
+                            frame_seq,
+                            now_us.saturating_add(elapsed_us),
+                            crate::trace::TraceDecoder::CpuTile,
+                        );
+                    }
                 }
                 out.push(decoded);
             }

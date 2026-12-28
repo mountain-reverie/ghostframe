@@ -424,16 +424,63 @@ impl FrameTraceMarks {
     }
 
     /// Merge marks first-wins, copying only fields the receiver is missing.
-    /// Returns whether any entry or field changed.
+    /// Incoming entries are computed against the destination before any
+    /// capacity eviction, so a destination-only timing field survives when
+    /// its frame is evicted by an early incoming entry and reintroduced by a
+    /// later one. Returns whether any entry or field changed.
     pub fn merge_from(&mut self, other: &FrameTraceMarks) -> bool {
         let mut changed = false;
+        // Fill matching destination entries first, before any capacity
+        // eviction, so destination-only timing survives when its frame is
+        // matched by a late incoming entry.
         for incoming in &other.entries {
-            let existed = self
+            if let Some(entry) = self
                 .entries
-                .iter()
-                .any(|entry| entry.frame_seq == incoming.frame_seq);
-            let entry = self.entry_mut(incoming.frame_seq);
-            changed |= entry.merge_missing(incoming) || !existed;
+                .iter_mut()
+                .find(|entry| entry.frame_seq == incoming.frame_seq)
+            {
+                changed |= entry.merge_missing(incoming);
+            }
+        }
+        let new_count = other
+            .entries
+            .iter()
+            .filter(|incoming| {
+                !self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.frame_seq == incoming.frame_seq)
+            })
+            .count();
+        if new_count > 0 {
+            // Evict destination-only entries from the oldest end, never one
+            // the incoming table will match or add.
+            let mut to_evict = new_count;
+            while to_evict > 0 {
+                let Some(index) = self.entries.iter().position(|entry| {
+                    !other
+                        .entries
+                        .iter()
+                        .any(|incoming| incoming.frame_seq == entry.frame_seq)
+                }) else {
+                    break;
+                };
+                self.entries.remove(index);
+                to_evict -= 1;
+            }
+            for incoming in &other.entries {
+                if !self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.frame_seq == incoming.frame_seq)
+                {
+                    if self.entries.len() == FRAME_TRACE_MARKS_CAPACITY {
+                        self.entries.remove(0);
+                    }
+                    self.entries.push(*incoming);
+                    changed = true;
+                }
+            }
         }
         changed
     }
@@ -446,11 +493,15 @@ impl FrameTraceMarks {
         else {
             return ClientStages::default();
         };
+        let render_start = match (entry.render_start_us, entry.decode_end_us) {
+            (Some(render), Some(decode_end)) if render < decode_end => Some(decode_end),
+            _ => entry.render_start_us,
+        };
         ClientStages {
             receive_us: duration_us(entry.first_seen_us, entry.ready_us),
             decode_queue_us: duration_us(entry.ready_us, entry.decode_start_us),
             decode_us: duration_us(entry.decode_start_us, entry.decode_end_us),
-            render_us: duration_us(entry.render_start_us, entry.render_end_us),
+            render_us: duration_us(render_start, entry.render_end_us),
             present_us: duration_us(entry.present_start_us, entry.present_end_us),
             present_latch_us: entry.present_latch_us,
             codec: entry.codec,
@@ -655,6 +706,17 @@ mod tests {
         assert_eq!(s.codec, TraceCodec::Tile);
         assert_eq!(s.decoder, TraceDecoder::CpuTile);
 
+        // Render timing that starts during decode counts only the
+        // non-overlapping tail, so sequential accounting never double-counts.
+        let mut overlap = FrameTraceMarks::default();
+        overlap.note_decode_start(1, 100, TraceDecoder::CpuTile);
+        overlap.note_decode_end(1, 160, TraceDecoder::CpuTile);
+        overlap.note_render_start(1, 120);
+        overlap.note_render_end(1, 200);
+        let o = overlap.stages_for(1);
+        assert_eq!(o.decode_us, Some(60));
+        assert_eq!(o.render_us, Some(40));
+
         let mut bad = FrameTraceMarks::default();
         bad.note_datagram(1, 500, TraceCodec::H264);
         bad.note_ready(1, 450, TraceCodec::H264);
@@ -711,6 +773,31 @@ mod tests {
         );
         a.clear();
         assert!(a.is_empty());
+    }
+
+    #[test]
+    fn frame_trace_marks_merge_preserves_destination_fields_across_eviction() {
+        let mut dst = FrameTraceMarks::default();
+        for seq in 1..=(FRAME_TRACE_MARKS_CAPACITY as u32) {
+            dst.note_datagram(seq, u64::from(seq), TraceCodec::Tile);
+        }
+        dst.note_decode_start(1, 100, TraceDecoder::CpuTile);
+        dst.note_decode_end(1, 150, TraceDecoder::CpuTile);
+
+        let mut src = FrameTraceMarks::default();
+        src.note_ready(
+            FRAME_TRACE_MARKS_CAPACITY as u32 + 68,
+            1_000,
+            TraceCodec::Tile,
+        );
+        src.note_ready(1, 50, TraceCodec::Tile);
+        assert!(dst.merge_from(&src));
+        assert_eq!(dst.len(), FRAME_TRACE_MARKS_CAPACITY);
+        assert_eq!(
+            dst.stages_for(1).decode_us,
+            Some(50),
+            "destination timing for the reintroduced frame must survive eviction"
+        );
     }
 
     #[test]

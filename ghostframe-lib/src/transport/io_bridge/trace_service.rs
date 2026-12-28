@@ -3641,7 +3641,7 @@ mod tests {
         b.execute_block_actions(vec![Action::HandOffTile {
             block_id: 3,
             records: vec![(ws, Content::Tile(key))],
-            bundle_seqs: vec![source_bundle],
+            source_bundle_seq: source_bundle,
         }]);
         let frames = take_frames(&mut b);
         assert_eq!(frames.len(), 1, "handoff retransmit event");
