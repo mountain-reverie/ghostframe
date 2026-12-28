@@ -113,8 +113,25 @@ tree. The scope as built:
   stages are omitted while capture is off or expired, and browserless
   tile/H.264 stage presence (with a mutation check proving a dropped receive
   stage fails). Browser wasm links no OTel crate and stays under the unchanged
-  880 KiB gate (`900,167 B` raw, `365,968 B` gzip with the build's
+  880 KiB gate (`900,810 B` raw, `366,312 B` gzip with the build's
   `wasm-opt -Oz`).
+
+  What the numbers mean. A frame is many tiles, and its stages are laid end to
+  end up to the picture that was shown, so they never count a moment twice:
+  - *receive* runs from the frame's first datagram to its last tile (or H.264
+    fragment). Tiles decode while later ones arrive; that overlap is receive
+    time, because the picture was waiting for the network. A tile that arrives
+    after the frame was rendered is not part of it.
+  - *decode* is what decoding added after the last arrival; 0 (no span) if it
+    had already finished.
+  - CDF 5/3 tiles reconstructed on the GPU are `gpu_tile`. The renderers time
+    recording that work on the CPU, not the GPU executing it, and the same
+    holds for render and present. A frame with both CPU and GPU tiles reports
+    the GPU decode; the CPU part falls in *decode queue*.
+  - Native *render* begins when the frame's first tile reaches the renderer, so
+    it includes waiting for the frame clock.
+  - Whatever no stage covers stays in `transport.gap`, which therefore also
+    holds client-side waits (the browser's wait for the next animation frame).
 - **Deferred to Phase 2/3.** On-demand trigger/sampling/overhead guards (T8),
   trace summary UI (T9) and broader e2e coverage (T10) are tracked in issues
   #546–#548. Browser wasm TRACE_SUBSCRIBE/server-TLV receipt remains deferred,

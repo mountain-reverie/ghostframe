@@ -155,6 +155,8 @@ jobs:
       # no UI (subscribe, schema, 1 Hz samples with live RTT and estimate,
       # unsubscribe, repeated subscribe).
       - run: cargo test -p ghostframe-e2e --test browserless_stats -- --test-threads=1
+      # The client's receive and decode trace stages, over the real bridge.
+      - run: cargo test -p ghostframe-e2e --test browserless_client_trace -- --test-threads=1
 
   # The congestion-control scenes: about 25 minutes of the browserless
   # wall clock (browserless_model_controller alone is ~13). In the one job

@@ -32,11 +32,49 @@ fn tile_frame_marks_receive_and_ready_only_when_capturing() {
     );
     let s = core.trace_marks().stages_for(5);
     assert_eq!(s.codec, TraceCodec::Tile);
-    assert_eq!(
-        s.receive_us,
-        Some(0),
-        "a single-datagram tile frame readies immediately"
+    let receive = s.receive_us.expect("the tile completed the frame");
+    assert!(receive < SLACK_US, "one datagram, no wait: {receive}");
+}
+
+/// The marks add the real time spent inside a call to the `now_us` it was
+/// given; no call here takes anywhere near this long.
+const SLACK_US: u32 = 100_000;
+
+/// A frame is many tiles. Its stages run to the last one: timing the first
+/// tile alone reported zero receive for a frame that took a second to arrive.
+#[test]
+fn a_many_tile_frame_is_received_until_its_last_tile() {
+    let mut core = ClientCore::new(
+        ClientConfig {
+            tile_delivery: TileDelivery::Decoded,
+            ..Default::default()
+        },
+        0,
     );
+    core.set_trace_capture(true);
+    const STEP_US: u64 = 10_000;
+    for i in 0..100u16 {
+        let tile = TileRecord {
+            codec: Codec::Solid,
+            repaint: false,
+            pass: 0,
+            frame_seq: 5,
+            tile_x: i % 20,
+            tile_y: i / 20,
+            generation: 1,
+            payload: &[1, 2, 3, 4],
+        };
+        let events =
+            core.handle_datagram(&frame_one(tile.encode()), 1_000 + u64::from(i) * STEP_US);
+        assert!(matches!(events[..], [Event::TileReady { .. }]));
+    }
+    let s = core.trace_marks().stages_for(5);
+    let receive = s.receive_us.expect("received");
+    assert!(
+        (990_000..990_000 + SLACK_US).contains(&receive),
+        "99 steps from the first tile to the last: {s:?}"
+    );
+    assert!(s.decode_us.is_some_and(|d| d < SLACK_US), "{s:?}");
 }
 
 #[test]
@@ -81,7 +119,8 @@ fn h264_assembly_completion_marks_ready_with_a_measured_receive_span() {
     );
     let s = core.trace_marks().stages_for(9);
     assert_eq!(s.codec, TraceCodec::H264);
-    assert_eq!(s.receive_us, Some(40));
+    let receive = s.receive_us.expect("received");
+    assert!((40..40 + SLACK_US).contains(&receive), "{receive}");
 }
 
 #[test]
@@ -149,7 +188,11 @@ fn capture_marks_span_the_32_bit_microsecond_boundary() {
     let start = u64::from(u32::MAX) - 10;
     core.handle_datagram(&frame_one(first.encode()), start);
     core.handle_datagram(&frame_one(second.encode()), start + 20);
-    assert_eq!(core.trace_marks().stages_for(12).receive_us, Some(20));
+    let receive = core.trace_marks().stages_for(12).receive_us;
+    assert!(
+        receive.is_some_and(|r| (20..20 + SLACK_US).contains(&r)),
+        "{receive:?}"
+    );
 }
 
 #[test]

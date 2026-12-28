@@ -18,11 +18,9 @@ use crate::cdf53_coverage::apply_cdf53_arrival;
 use crate::cdf53_prevalidate::{prevalidate_cdf53, validate_cdf53};
 use crate::event::{Event, PollOutput, TileData};
 use crate::pal_rle_decode::prevalidate_pal_rle;
+use crate::trace::{TraceDecoder, TracePhase};
 use crate::{ClientCore, MAX_FRAME_DIMENSION};
 use ghostframe_protocol::tile::TILE_SIZE;
-
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant as ClockInstant;
 
 /// A CDF 5/3 pass that passed validation, in the form it will be emitted.
 enum Cdf53Pass {
@@ -106,6 +104,7 @@ impl ClientCore {
     /// `TileDelivery::Decoded` mode they are then decoded to pixels here,
     /// by the same [`crate::TileDecoder`] a consumer can run elsewhere.
     pub fn handle_datagram(&mut self, bytes: &[u8], now_us: u64) -> Vec<Event> {
+        self.begin_trace_call();
         let events = self.handle_framed_datagram(bytes, now_us);
         self.stats.local.counters.rx_bytes = self
             .stats
@@ -118,8 +117,8 @@ impl ClientCore {
     }
 
     /// Decode payload events inline for [`TileDelivery::Decoded`] when
-    /// capture is enabled, recording the CPU tile decode stage for the first
-    /// payload/ready pair of each frame. Off path is the old filter chain and
+    /// capture is enabled, recording the CPU tile decode stage of each frame,
+    /// first payload to last. Off path is the old filter chain and
     /// reads no clock.
     pub(crate) fn decode_payload_events(&mut self, events: Vec<Event>, now_us: u64) -> Vec<Event> {
         if self.decoder.is_none() {
@@ -134,57 +133,31 @@ impl ClientCore {
                 None => events,
             };
         }
+        let decoder = TraceDecoder::CpuTile;
         let mut out = Vec::with_capacity(events.len());
         for event in events {
-            let payload = if let Event::TilePayload { frame_seq, .. } = &event {
-                #[cfg(not(target_arch = "wasm32"))]
-                let start = ClockInstant::now();
-                #[cfg(target_arch = "wasm32")]
-                let start = self.trace_now_us();
-                self.trace_marks.note_decode_start(
-                    *frame_seq,
-                    now_us,
-                    crate::trace::TraceDecoder::CpuTile,
-                );
-                Some((*frame_seq, start))
+            let payload_seq = if let Event::TilePayload { frame_seq, .. } = &event {
+                Some(*frame_seq)
             } else {
                 None
             };
-            let decoded = self
-                .decoder
-                .as_mut()
-                .and_then(|decoder| decoder.decode(event));
-            if let Some(decoded) = decoded {
-                if let Some((frame_seq, start)) = payload
-                    && let Event::TileReady {
-                        frame_seq: ready_seq,
-                        ..
-                    } = &decoded
-                    && *ready_seq == frame_seq
-                {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let elapsed_us = Some(
-                        u64::try_from(
-                            ClockInstant::now()
-                                .saturating_duration_since(start)
-                                .as_micros(),
-                        )
-                        .unwrap_or(u64::MAX),
-                    );
-                    #[cfg(target_arch = "wasm32")]
-                    let elapsed_us = start
-                        .zip(self.trace_now_us())
-                        .map(|(start, end)| end.saturating_sub(start));
-                    if let Some(elapsed_us) = elapsed_us {
-                        self.trace_marks.note_decode_end(
-                            frame_seq,
-                            now_us.saturating_add(elapsed_us),
-                            crate::trace::TraceDecoder::CpuTile,
-                        );
-                    }
-                }
-                out.push(decoded);
+            if let Some(frame_seq) = payload_seq {
+                let at_us = self.trace_at(now_us);
+                self.apply_trace_phase(TracePhase::DecodeStart { frame_seq, decoder }, at_us);
             }
+            let decoded = self.decoder.as_mut().and_then(|d| d.decode(event));
+            if let (
+                Some(frame_seq),
+                Some(Event::TileReady {
+                    frame_seq: ready, ..
+                }),
+            ) = (payload_seq, &decoded)
+                && *ready == frame_seq
+            {
+                let at_us = self.trace_at(now_us);
+                self.apply_trace_phase(TracePhase::DecodeEnd { frame_seq, decoder }, at_us);
+            }
+            out.extend(decoded);
         }
         out
     }

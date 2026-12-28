@@ -470,3 +470,5 @@ latch/echo/sample attribution, wasm capture generations and bounded renderer
 trace backlog), `ci/build-web.sh` runs `wasm-opt -Oz --converge` so repeated
 size passes recover what one `-Oz` pass leaves; the same build measures
 900,167 bytes raw, 365,968 bytes gzip, still under the unchanged cap.
+Timing each frame to its last tile, instead of its first, brings it to
+900,810 bytes raw, 366,312 bytes gzip: 310 bytes under the unchanged cap.

@@ -14,8 +14,9 @@ use ghostframe_e2e::harness::browserless::{
     SceneLoad, run_browserless_with_options,
 };
 use ghostframe_e2e::harness::h264_scene::pcm_load;
+use ghostframe_e2e::harness::load_profile::gradient_tile;
 use ghostframe_e2e::harness::scene_tiles::TileSpec;
-use ghostframe_e2e::netsim::NetProfile;
+use ghostframe_e2e::netsim::{Bottleneck, CapTimeline, NetProfile};
 use ghostframe_lib::harness_api::h264_harness::PcmMode;
 
 async fn run(
@@ -89,6 +90,41 @@ async fn tile_scene_captures_client_receive_and_inline_decode_marks() {
     assert!(
         stages.decode_us.is_some(),
         "the browserless client decodes tiles inline: {stages:?}"
+    );
+}
+
+/// The stages of a frame of many tiles are non-zero, and receive covers the
+/// whole frame: 64 CDF 5/3 tiles over 2 Mbit/s take many milliseconds to
+/// arrive, where timing the first tile alone reports none of it.
+#[tokio::test(start_paused = true)]
+async fn a_many_tile_frame_has_non_zero_receive_and_decode() {
+    let mut scene = tile_scene();
+    (scene.grid_cols, scene.grid_rows) = (8, 8);
+    scene.load = SceneLoad::Script(vec![FrameScript {
+        tiles: (0..64u8)
+            .map(|i| {
+                let (x, y) = (i % 8, i / 8);
+                let bgra = gradient_tile(0, x, y);
+                ((x, y), TileSpec::Cdf53 { bgra })
+            })
+            .collect(),
+    }]);
+    scene.net = NetProfile {
+        // Bytes per second.
+        cap: CapTimeline::constant(250_000),
+        bottleneck: Some(Bottleneck::wifi()),
+        ..NetProfile::perfect()
+    };
+    let result = run(scene).await.expect("many-tile trace scene");
+    let seq = first_tile_frame(&result).expect("premise: tile content reached the client");
+    let stages = result.client_trace_marks.stages_for(seq);
+    assert!(
+        stages.receive_us.is_some_and(|us| us > 5_000),
+        "receive must run to the frame's last tile: {stages:?}"
+    );
+    assert!(
+        stages.decode_us.is_some_and(|us| us > 0),
+        "a CDF 5/3 reconstruction takes time: {stages:?}"
     );
 }
 
