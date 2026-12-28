@@ -113,7 +113,7 @@ tree. The scope as built:
   stages are omitted while capture is off or expired, and browserless
   tile/H.264 stage presence (with a mutation check proving a dropped receive
   stage fails). Browser wasm links no OTel crate and stays under the unchanged
-  880 KiB gate (`900,810 B` raw, `366,312 B` gzip with the build's
+  880 KiB gate (`900,931 B` raw, `366,366 B` gzip with the build's
   `wasm-opt -Oz`).
 
   What the numbers mean. A frame is many tiles, and its stages are laid end to
