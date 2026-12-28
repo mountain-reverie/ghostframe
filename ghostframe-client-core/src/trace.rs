@@ -206,6 +206,17 @@ impl FrameTraceMark {
         }
     }
 
+    /// Set a mark that follows the last tile of the frame. A tile that arrives
+    /// or decodes after the frame was rendered is not in the picture being
+    /// timed, so it does not move the mark. Returns whether the mark moved.
+    fn set_last(slot: &mut Option<u64>, now_us: u64, render_end_us: Option<u64>) -> bool {
+        if render_end_us.is_some_and(|end| now_us > end) || slot.is_some_and(|at| at >= now_us) {
+            return false;
+        }
+        *slot = Some(now_us);
+        true
+    }
+
     fn set_codec(&mut self, codec: TraceCodec) {
         if self.codec == TraceCodec::Unknown && codec != TraceCodec::Unknown {
             self.codec = codec;
@@ -230,11 +241,16 @@ impl FrameTraceMark {
         }
         let mut changed = false;
         changed |= fill(&mut self.first_seen_us, other.first_seen_us);
-        changed |= fill(&mut self.ready_us, other.ready_us);
         changed |= fill(&mut self.decode_start_us, other.decode_start_us);
-        changed |= fill(&mut self.decode_end_us, other.decode_end_us);
         changed |= fill(&mut self.render_start_us, other.render_start_us);
         changed |= fill(&mut self.render_end_us, other.render_end_us);
+        let render_end = self.render_end_us;
+        for (slot, from) in [
+            (&mut self.ready_us, other.ready_us),
+            (&mut self.decode_end_us, other.decode_end_us),
+        ] {
+            changed |= from.is_some_and(|at| Self::set_last(slot, at, render_end));
+        }
         changed |= fill(&mut self.present_start_us, other.present_start_us);
         changed |= fill(&mut self.present_end_us, other.present_end_us);
         if self.present_latch_us.is_none() && other.present_latch_us.is_some() {
@@ -313,9 +329,11 @@ impl FrameTraceMarks {
         &mut self.entries[last]
     }
 
-    /// Set one timestamp mark field, first write wins. `slot`: 0 datagram,
-    /// 1 ready, 2 decode start, 3 decode end, 4 render start, 5 render end,
-    /// 6 present start, 7 present end.
+    /// Set one timestamp mark field. `slot`: 0 datagram, 1 ready, 2 decode
+    /// start, 3 decode end, 4 render start, 5 render end, 6 present start,
+    /// 7 present end. The first write wins, except for ready and decode end:
+    /// a frame has many tiles, and those two follow its last one
+    /// ([`FrameTraceMark::set_last`]).
     #[inline(never)]
     fn note_time(
         &mut self,
@@ -327,7 +345,15 @@ impl FrameTraceMarks {
     ) {
         let entry = self.entry_mut(frame_seq);
         entry.set_codec(codec);
+        // The GPU grid runs after the CPU has decoded the frame's other tiles
+        // and is the decode the picture waited for: it takes over the interval.
+        if slot == 2 && decoder == TraceDecoder::GpuTile && entry.decoder == TraceDecoder::CpuTile {
+            entry.decoder = decoder;
+            entry.decode_start_us = None;
+            entry.decode_end_us = None;
+        }
         entry.set_decoder(decoder);
+        let render_end = entry.render_end_us;
         let target = match slot {
             0 => &mut entry.first_seen_us,
             1 => &mut entry.ready_us,
@@ -339,7 +365,11 @@ impl FrameTraceMarks {
             7 => &mut entry.present_end_us,
             _ => return,
         };
-        FrameTraceMark::set_first(target, now_us);
+        if matches!(slot, 1 | 3) {
+            FrameTraceMark::set_last(target, now_us, render_end);
+        } else {
+            FrameTraceMark::set_first(target, now_us);
+        }
     }
 
     pub fn note_datagram(&mut self, frame_seq: u32, now_us: u64, codec: TraceCodec) {
@@ -424,7 +454,8 @@ impl FrameTraceMarks {
         }
     }
 
-    /// Merge marks first-wins, copying only fields the receiver is missing.
+    /// Merge marks: copy the fields the receiver is missing, and move ready and
+    /// decode end to the later of the two.
     /// Incoming entries are computed against the destination before any
     /// capacity eviction, so a destination-only timing field survives when
     /// its frame is evicted by an early incoming entry and reintroduced by a
@@ -488,6 +519,10 @@ impl FrameTraceMarks {
         changed
     }
 
+    /// The stages of `frame_seq`, laid end to end: each starts no earlier than
+    /// the one before it ended, so their sum never counts a moment twice.
+    /// Tiles decode while later ones are still arriving; that overlap belongs
+    /// to `receive_us`, because the picture was waiting for the network.
     pub fn stages_for(&self, frame_seq: u32) -> ClientStages {
         let Some(entry) = self
             .entries
@@ -496,14 +531,23 @@ impl FrameTraceMarks {
         else {
             return ClientStages::default();
         };
-        let render_start = match (entry.render_start_us, entry.decode_end_us) {
-            (Some(render), Some(decode_end)) if render < decode_end => Some(decode_end),
-            _ => entry.render_start_us,
+        // `None < Some(_)`, so a missing earlier mark constrains nothing; a
+        // missing `at` stays missing.
+        let no_earlier = |at: Option<u64>, than: Option<u64>| at.and_then(|_| at.max(than));
+        let decode_start = no_earlier(entry.decode_start_us, entry.ready_us);
+        // A decode that ran entirely while tiles were still arriving held
+        // nothing up: zero, not missing. One that ends before it began is
+        // broken and stays missing.
+        let decode_end = if entry.decode_end_us >= entry.decode_start_us {
+            no_earlier(entry.decode_end_us, entry.ready_us)
+        } else {
+            entry.decode_end_us
         };
+        let render_start = no_earlier(entry.render_start_us, decode_end.max(entry.ready_us));
         ClientStages {
             receive_us: duration_us(entry.first_seen_us, entry.ready_us),
-            decode_queue_us: duration_us(entry.ready_us, entry.decode_start_us),
-            decode_us: duration_us(entry.decode_start_us, entry.decode_end_us),
+            decode_queue_us: duration_us(entry.ready_us, decode_start),
+            decode_us: duration_us(decode_start, decode_end),
             render_us: duration_us(render_start, entry.render_end_us),
             present_us: duration_us(entry.present_start_us, entry.present_end_us),
             present_latch_us: entry.present_latch_us,
@@ -736,6 +780,64 @@ mod tests {
     }
 
     #[test]
+    fn a_many_tile_frame_is_timed_to_its_last_tile() {
+        let mut m = FrameTraceMarks::default();
+        // Three tiles, 100 us apart, each decoded 10 us after it arrived.
+        for at in [100, 200, 300] {
+            m.note_datagram(1, at, TraceCodec::Tile);
+            m.note_ready(1, at + 5, TraceCodec::Tile);
+            m.note_decode_start(1, at + 10, TraceDecoder::CpuTile);
+            m.note_decode_end(1, at + 40, TraceDecoder::CpuTile);
+        }
+        m.note_render_start(1, 120);
+        m.note_render_end(1, 400);
+        let s = m.stages_for(1);
+        assert_eq!(s.receive_us, Some(205), "to the last tile, not the first");
+        assert_eq!(s.decode_queue_us, Some(0), "decoding began before the end");
+        assert_eq!(s.decode_us, Some(35), "what decoding added after arrival");
+        assert_eq!(s.render_us, Some(60));
+        let sum = 205 + 35 + 60;
+        assert_eq!(sum, 400 - 100, "the stages tile the interval exactly");
+
+        // A tile that comes after the render is not in the timed picture.
+        m.note_ready(1, 900, TraceCodec::Tile);
+        m.note_decode_end(1, 950, TraceDecoder::CpuTile);
+        let mut late = FrameTraceMarks::default();
+        late.note_ready(1, 990, TraceCodec::Tile);
+        assert!(!m.merge_from(&late));
+        assert_eq!(m.stages_for(1), s);
+    }
+
+    #[test]
+    fn a_decode_finished_before_the_last_arrival_is_zero_not_missing() {
+        let mut m = FrameTraceMarks::default();
+        m.note_datagram(1, 100, TraceCodec::Tile);
+        m.note_decode_start(1, 110, TraceDecoder::CpuTile);
+        m.note_decode_end(1, 120, TraceDecoder::CpuTile);
+        m.note_ready(1, 300, TraceCodec::Tile);
+        assert_eq!(m.stages_for(1).decode_us, Some(0));
+        let mut broken = FrameTraceMarks::default();
+        broken.note_ready(1, 300, TraceCodec::Tile);
+        broken.note_decode_start(1, 120, TraceDecoder::CpuTile);
+        broken.note_decode_end(1, 110, TraceDecoder::CpuTile);
+        assert_eq!(broken.stages_for(1).decode_us, None);
+    }
+
+    #[test]
+    fn a_gpu_tile_decode_takes_over_the_frames_cpu_decode() {
+        let mut m = FrameTraceMarks::default();
+        m.note_ready(1, 100, TraceCodec::Tile);
+        m.note_decode_start(1, 110, TraceDecoder::CpuTile);
+        m.note_decode_end(1, 120, TraceDecoder::CpuTile);
+        m.note_decode_start(1, 500, TraceDecoder::GpuTile);
+        m.note_decode_end(1, 570, TraceDecoder::GpuTile);
+        let s = m.stages_for(1);
+        assert_eq!(s.decoder, TraceDecoder::GpuTile);
+        assert_eq!(s.decode_queue_us, Some(400));
+        assert_eq!(s.decode_us, Some(70), "not the wait before the flush");
+    }
+
+    #[test]
     fn frame_trace_marks_are_bounded_clearable_and_merge_first_wins() {
         let mut m = FrameTraceMarks::default();
         for seq in 0..(FRAME_TRACE_MARKS_CAPACITY as u32 + 5) {
@@ -753,7 +855,7 @@ mod tests {
             220,
         );
         let mut b = FrameTraceMarks::default();
-        b.note_ready(3, 999, TraceCodec::Tile);
+        b.note_ready(3, 210, TraceCodec::Tile);
         b.apply_phase(
             TracePhase::DecodeEnd {
                 frame_seq: 3,
@@ -764,8 +866,8 @@ mod tests {
         a.merge_from(&b);
         assert_eq!(
             a.stages_for(3).decode_queue_us,
-            Some(20),
-            "first ready wins over the later merged ready"
+            Some(10),
+            "the last tile's ready wins"
         );
         assert_eq!(a.stages_for(3).decode_us, Some(30));
         assert!(a.take_stages(3).has_any_timing());
@@ -834,7 +936,7 @@ mod tests {
         assert_eq!(room.stages_for(1).codec, TraceCodec::Tile);
 
         let mut later = FrameTraceMarks::default();
-        later.note_ready(7, 999, TraceCodec::Tile);
+        later.note_ready(7, 60, TraceCodec::Tile);
         later.apply_phase(
             TracePhase::DecodeEnd {
                 frame_seq: 7,
@@ -846,7 +948,7 @@ mod tests {
             dst.merge_from(&later),
             "filling a previously missing mark counts as a change"
         );
-        assert_eq!(dst.stages_for(7).decode_queue_us, Some(50));
+        assert_eq!(dst.stages_for(7).decode_queue_us, Some(40));
         assert_eq!(dst.stages_for(7).decode_us, Some(80));
         assert!(
             !dst.merge_from(&later),

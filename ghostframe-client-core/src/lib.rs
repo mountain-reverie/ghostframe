@@ -282,6 +282,10 @@ pub struct ClientCore {
     /// marks recorded after the clear.
     #[cfg(not(target_arch = "wasm32"))]
     trace_mark_epoch: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    /// When the current `handle_datagram`/`on_timeout` call began, while
+    /// capturing: marks inside the call are its `now_us` plus the time since.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_call_start: Option<std::time::Instant>,
     /// Browser-side microsecond clock for inline decode timing; the wasm core
     /// has no std `Instant`, so the app installs its `performance.now` clock.
     #[cfg(target_arch = "wasm32")]
@@ -329,6 +333,8 @@ impl ClientCore {
             trace_marks: trace::FrameTraceMarks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             trace_mark_epoch: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_call_start: None,
             #[cfg(target_arch = "wasm32")]
             trace_clock: None,
             trace_samples: Vec::new(),
@@ -563,9 +569,29 @@ impl ClientCore {
         self.trace_clock = Some(clock);
     }
 
-    #[cfg(target_arch = "wasm32")]
-    fn trace_now_us(&self) -> Option<u64> {
-        self.trace_clock.map(|clock| clock())
+    /// Note the start of a call whose marks [`Self::trace_at`] will time.
+    /// Reads no clock while capture is off.
+    fn begin_trace_call(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.trace_capture {
+            self.trace_call_start = Some(std::time::Instant::now());
+        }
+    }
+
+    /// The time now on the caller's clock, inside a call that was given
+    /// `now_us`. Only while capturing.
+    fn trace_at(&self, now_us: u64) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let spent = self.trace_call_start.map_or(0, |start| {
+                std::time::Instant::now()
+                    .saturating_duration_since(start)
+                    .as_micros() as u64
+            });
+            now_us.saturating_add(spent)
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.trace_clock.map_or(now_us, |clock| clock().max(now_us))
     }
 
     /// Set the capture-window generation of the client mark table. Changing
@@ -631,7 +657,8 @@ impl ClientCore {
         if self.trace_capture {
             #[cfg(not(target_arch = "wasm32"))]
             self.sync_live_mark_generation();
-            self.trace_marks.note_ready(frame_seq, now_us, codec);
+            let at_us = self.trace_at(now_us);
+            self.trace_marks.note_ready(frame_seq, at_us, codec);
         }
     }
 
@@ -1038,6 +1065,7 @@ impl ClientCore {
     /// deadlines may be due in a single call. Returns the render events of repaint holds that
     /// reached their bound (otherwise `handle_datagram` is the source of `Event`s).
     pub fn on_timeout(&mut self, now_us: u64) -> Vec<Event> {
+        self.begin_trace_call();
         // `FecRx` flushes the ACK batch (and the reports and repair
         // requests) first: a frame ack goes out right behind a batch that left
         // now, sharing its packet, and on its own once overdue.

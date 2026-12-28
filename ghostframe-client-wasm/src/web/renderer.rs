@@ -604,6 +604,7 @@ impl WebRenderer {
         // 3. Present, only if the framebuffer changed.
         self.dirty = false;
         if changed {
+            let marks_before = marks.as_ref().map_or(0, |m| m.len());
             if trace_work {
                 emit_phases(
                     &mut marks,
@@ -614,16 +615,11 @@ impl WebRenderer {
                 );
             }
             if let Err(e) = self.present_frame() {
-                if trace_work {
-                    emit_phases(
-                        &mut marks,
-                        &mut trace_clock,
-                        &trace_frames,
-                        false,
-                        PaintPhaseKind::PresentEnd,
-                    );
-                    self.trace_frames = trace_frames;
+                // The retry is the present to time, not this attempt.
+                if let Some(m) = marks {
+                    m.truncate(marks_before);
                 }
+                self.trace_frames = trace_frames;
                 self.dirty = true; // retry next tick
                 return Err(e);
             }

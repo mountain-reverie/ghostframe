@@ -105,7 +105,8 @@ impl Outbox {
 
 /// Which frame a CPU tile decode event starts for, if the decode thread is the
 /// component that decodes it. CDF 5/3 passes handed to the renderer's GPU grid
-/// are marked by the renderer as `GpuTile` instead.
+/// are marked by the renderer as `GpuTile` instead, when a flush records them
+/// (`Renderer::flush_inner`).
 fn cpu_decode_start(ev: &CoreEvent, cdf53_on_gpu: bool) -> Option<u32> {
     let CoreEvent::TilePayload {
         frame_seq, data, ..

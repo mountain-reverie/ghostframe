@@ -59,6 +59,17 @@ pub struct SlotTile {
     pub token: u64,
 }
 
+/// Where [`TileRenderer::record_observed`] is with the CDF 5/3 grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridStep {
+    Begin,
+    End,
+}
+
+/// Told of each [`GridStep`], with a test for whether the grid draws a tile of
+/// a given `frame_seq`.
+pub type GridObserver<'a> = dyn FnMut(GridStep, &dyn Fn(u32) -> bool) + 'a;
+
 /// What the caller does with [`SlotTile`]s at a flush. A `TileRenderer` used
 /// without slots passes [`NoSlots`].
 pub trait SlotSink {
@@ -1015,6 +1026,7 @@ impl TileRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
+        on_grid: &mut GridObserver<'_>,
     ) -> bool {
         if self.cdf53_hold {
             return false;
@@ -1026,6 +1038,8 @@ impl TileRenderer {
         if listed.is_empty() {
             return false;
         }
+        let lists = |frame_seq| listed.iter().any(|t| t.frame_seq == frame_seq);
+        on_grid(GridStep::Begin, &lists);
         g.grid.begin_frame();
         for t in &listed {
             for (pass, plane) in &t.planes {
@@ -1042,7 +1056,9 @@ impl TileRenderer {
             );
         }
         g.frames += 1;
-        g.grid.record(device, queue, encoder, &self.fb)
+        let recorded = g.grid.record(device, queue, encoder, &self.fb);
+        on_grid(GridStep::End, &lists);
+        recorded
     }
 
     /// Whether CDF 5/3 tiles are waiting for a later flush (the GPU budget was
@@ -1158,6 +1174,21 @@ impl TileRenderer {
         encoder: &mut wgpu::CommandEncoder,
         slots: &mut dyn SlotSink,
     ) -> bool {
+        self.record_observed(device, queue, encoder, slots, &mut |_, _| {})
+    }
+
+    /// [`TileRenderer::record`], telling `on_grid` when the CDF 5/3 grid is
+    /// about to be recorded and when it has been, with a test for whether it
+    /// draws a tile of a given `frame_seq`. Not called by a flush whose grid
+    /// has nothing to draw (held back, or no pass ready).
+    pub fn record_observed(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        slots: &mut dyn SlotSink,
+        on_grid: &mut GridObserver<'_>,
+    ) -> bool {
         // Order within a batch is by `frame_seq`, not by codec (see
         // `crate::paint_order`). The CDF 5/3 grid goes first so that a newer
         // stateless entry lands on top of an older pass; a stateless entry
@@ -1165,7 +1196,7 @@ impl TileRenderer {
         // is not covered either. Only tiles the grid is *drawing* this flush
         // count towards a tile's newest `frame_seq`: a pass that is held back
         // must not make an older Solid disappear.
-        let mut recorded = self.record_cdf53(device, queue, encoder);
+        let mut recorded = self.record_cdf53(device, queue, encoder, on_grid);
 
         let ledger = &self.batch_seq;
         let solid: Vec<(u16, u16, [u8; 4])> = std::mem::take(&mut self.pending_solid)

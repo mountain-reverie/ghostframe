@@ -30,8 +30,8 @@ pub mod tile_renderer;
 mod noop_device;
 
 pub use tile_renderer::{
-    DebugState, DebugTile, FlushReport, GpuDecodeError, NoSlots, SlotSink, SlotTile, TileRenderer,
-    dimensions_valid, tile_grid,
+    DebugState, DebugTile, FlushReport, GpuDecodeError, GridObserver, GridStep, NoSlots, SlotSink,
+    SlotTile, TileRenderer, dimensions_valid, tile_grid,
 };
 
 use thiserror::Error;
