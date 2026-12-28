@@ -178,11 +178,12 @@ fn trace_decode_end(
 fn trace_decode_output<P>(
     diagnostics: &DiagnosticsHandle,
     clock_base: Instant,
-    epochs: &mut HashMap<u32, u64>,
+    epochs: &HashMap<u32, u64>,
     decoded: &Decoded<P>,
 ) {
     if let Some(frame_seq) = decoded_frame_seq(decoded)
-        && let Some(epoch) = epochs.remove(&frame_seq)
+        // Kept: a batch has many tiles of a frame, and its decode ends with the last.
+        && let Some(&epoch) = epochs.get(&frame_seq)
     {
         trace_decode_end(diagnostics, clock_base, frame_seq, epoch);
     }
@@ -316,12 +317,7 @@ impl Pump {
             }
             return;
         };
-        trace_decode_output(
-            &self.diagnostics,
-            self.clock_base,
-            &mut decode_epochs,
-            &decoded,
-        );
+        trace_decode_output(&self.diagnostics, self.clock_base, &decode_epochs, &decoded);
         deliver(
             &mut self.outbox,
             self.slots.as_mut(),
@@ -387,7 +383,7 @@ impl Pump {
                     BatchStep::Out(d) => {
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
-                        trace_decode_output(diagnostics, clock_base, &mut decode_epochs, &d);
+                        trace_decode_output(diagnostics, clock_base, &decode_epochs, &d);
                         deliver(outbox, Some(&mut *slots), render_tx, render_gone, d, now);
                     }
                     BatchStep::DecodeStart { frame_seq } => {
@@ -418,7 +414,7 @@ impl Pump {
                         };
                         let now = clock();
                         first.get_or_insert_with(|| now.saturating_duration_since(started));
-                        trace_decode_output(diagnostics, clock_base, &mut decode_epochs, &d);
+                        trace_decode_output(diagnostics, clock_base, &decode_epochs, &d);
                         deliver(outbox, None, render_tx, render_gone, d, now);
                     }
                     BatchStep::DecodeStart { frame_seq } => {
@@ -1095,6 +1091,28 @@ mod tests {
             diagnostics.trace_stages_for(8).decode_us.is_some(),
             "the new window still records its decode"
         );
+    }
+
+    #[test]
+    fn a_frames_decode_ends_with_the_last_tile_of_the_batch() {
+        let diagnostics = DiagnosticsHandle::default();
+        diagnostics.set_trace_capture(true);
+        let base = Instant::now();
+        let epoch = trace_decode_start(&diagnostics, base, 7).expect("capturing");
+        let epochs = HashMap::from([(7, epoch)]);
+        let tile = |tile_x| -> Decoded<SlotRef> {
+            Decoded::Event(CoreEvent::TileReady {
+                frame_seq: 7,
+                tile_x,
+                tile_y: 0,
+                rgba: Vec::new(),
+            })
+        };
+        trace_decode_output(&diagnostics, base, &epochs, &tile(0));
+        std::thread::sleep(Duration::from_millis(5));
+        trace_decode_output(&diagnostics, base, &epochs, &tile(1));
+        let decode = diagnostics.trace_stages_for(7).decode_us;
+        assert!(decode.is_some_and(|us| us >= 5_000), "{decode:?}");
     }
 
     /// A queued batch reports each payload's decode start only when its own

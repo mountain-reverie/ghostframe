@@ -464,25 +464,37 @@ impl Renderer {
             | Event::PaletteUpdated { .. }
             | Event::InputEcho(_)
             | Event::Evicted { .. }) => {
+                let mut cpu_cdf53 = None;
                 if let Event::TileReady { frame_seq, .. } | Event::TilePayload { frame_seq, .. } =
                     &ev
                 {
-                    let on_grid = self.tiles.cdf53_gpu_enabled()
-                        && matches!(
-                            &ev,
-                            Event::TilePayload {
-                                data: TileData::Cdf53 { .. } | TileData::Cdf53Wire { .. },
-                                ..
-                            }
-                        );
-                    let work = if on_grid {
+                    let frame_seq = *frame_seq;
+                    let cdf53 = matches!(
+                        &ev,
+                        Event::TilePayload {
+                            data: TileData::Cdf53 { .. } | TileData::Cdf53Wire { .. },
+                            ..
+                        }
+                    );
+                    let on_grid = self.tiles.cdf53_gpu_enabled();
+                    let work = if cdf53 && on_grid {
                         TraceWork::Grid { done: false }
                     } else {
                         TraceWork::Tiles
                     };
-                    self.trace_content(*frame_seq, work);
+                    self.trace_content(frame_seq, work);
+                    // A frame too large for the grid: these passes are
+                    // reconstructed right here, on the CPU.
+                    cpu_cdf53 = (cdf53 && !on_grid).then_some(frame_seq);
+                }
+                let decoder = TraceDecoder::CpuTile;
+                if let Some(frame_seq) = cpu_cdf53 {
+                    self.emit_trace(TracePhase::DecodeStart { frame_seq, decoder });
                 }
                 self.tiles.apply_event(&ctx.device, &ctx.queue, ev)?;
+                if let Some(frame_seq) = cpu_cdf53 {
+                    self.emit_trace(TracePhase::DecodeEnd { frame_seq, decoder });
+                }
                 self.sync_dirty();
             }
         }
@@ -727,12 +739,17 @@ impl Renderer {
         );
         // The CDF 5/3 tiles the grid listed are dirty now, before the plan.
         self.sync_dirty();
+        let plan = if publish {
+            self.ring.plan_publish(self.tiles.fb())
+        } else {
+            None
+        };
         for f in &self.trace_frames {
             // A frame still waiting for the grid is not rendered yet, unless
             // this flush shows it without those tiles.
             let rendered = match f.work {
                 TraceWork::Tiles | TraceWork::Grid { done: true } => true,
-                TraceWork::Grid { done: false } => publish,
+                TraceWork::Grid { done: false } => plan.is_some(),
                 TraceWork::Picture => false,
             };
             if rendered {
@@ -740,12 +757,6 @@ impl Renderer {
                 emit_trace_hook(&mut self.trace_hook, phase);
             }
         }
-
-        let plan = if publish {
-            self.ring.plan_publish(self.tiles.fb())
-        } else {
-            None
-        };
         if let Some(plan) = &plan {
             self.trace_all(|frame_seq| TracePhase::PresentStart { frame_seq });
             recorded |=
@@ -1740,6 +1751,71 @@ mod tests {
             assert!(s.present_us.is_some_and(|d| d > 0), "{phases:?}");
         }
         assert!(r.trace_frames.is_empty(), "a shown frame is finished");
+    }
+
+    /// A partial CDF 5/3 tile is held by its first flush. With no export buffer
+    /// free nothing is shown either, so the frame is not rendered yet: its
+    /// decode and render are timed by the flush that draws it. And with no grid
+    /// the renderer decodes the passes itself, on the CPU.
+    #[test]
+    fn a_held_grid_frame_is_timed_by_the_flush_that_draws_it() {
+        use super::Renderer;
+        use ghostframe_client_core::trace::{FrameTraceMarks, TraceDecoder};
+        use ghostframe_client_core::{Event, TileData};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let Ok(ctx) = crate::wgpu_ctx::WgpuContext::new() else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let pass = |pass_idx: u8| Event::TilePayload {
+            frame_seq: 7,
+            tile_x: 0,
+            tile_y: 0,
+            generation: 0,
+            data: TileData::Cdf53 {
+                pass_idx,
+                bit_planes: vec![0x55; 384],
+                present_passes: (pass_idx == 0).then_some(0b111),
+                new_generation: pass_idx == 0,
+            },
+        };
+        for grid in [true, false] {
+            let mut r = Renderer::new(&ctx, 64, 64, 1, &[], false, false).expect("renderer");
+            if grid {
+                r.enable_cdf53_gpu(&ctx);
+            }
+            let shown = r.publish(&ctx).expect("publish").expect("a free buffer");
+            let log = Rc::new(RefCell::new((FrameTraceMarks::default(), 0u64)));
+            let sink = Rc::clone(&log);
+            r.set_trace_hook(
+                Some(Box::new(move |phase| {
+                    let (marks, tick) = &mut *sink.borrow_mut();
+                    *tick += 10;
+                    marks.apply_phase(phase, *tick);
+                })),
+                0,
+            );
+            let stages = || log.borrow().0.stages_for(7);
+            r.apply_event(&ctx, pass(0)).expect("pass 0");
+            r.apply_event(&ctx, pass(1)).expect("pass 1");
+            assert!(r.flush_and_publish(&ctx).expect("flush").is_none());
+            if grid {
+                assert_eq!(stages().render_us, None, "held, and nothing shown");
+            }
+            r.release(shown.frame_id);
+            assert!(r.flush_and_publish(&ctx).expect("flush").is_some());
+            let s = stages();
+            assert!(s.decode_us.is_some_and(|us| us > 0), "grid {grid}: {s:?}");
+            assert!(s.render_us.is_some_and(|us| us > 0), "grid {grid}: {s:?}");
+            let decoder = if grid {
+                TraceDecoder::GpuTile
+            } else {
+                TraceDecoder::CpuTile
+            };
+            assert_eq!(s.decoder, decoder);
+        }
     }
 
     #[test]

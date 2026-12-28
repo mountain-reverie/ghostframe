@@ -173,6 +173,31 @@ async fn traced_paint_attributes_every_contributing_frame_sequence() {
     }
 }
 
+/// WebCodecs decoded the picture before it was pushed: a tile flush in the same
+/// tick is the tile's decode, not the picture's.
+#[wasm_bindgen_test]
+async fn a_tile_flush_is_not_timed_as_a_pictures_decode() {
+    let mut r = new_renderer("auto").await;
+    r.apply(dims(64, 64)).expect("resize");
+    r.apply(solid(7, 0, 0, RED)).expect("tile");
+    r.push_h264(video_frame([0, 255, 0], 64, 64), 8);
+    let mut marks = Vec::new();
+    assert_eq!(r.paint_tick_js_traced(2_000, Some(&mut marks)), 1);
+    let decoded = |seq: u32| {
+        marks
+            .iter()
+            .any(|m| matches!(m.phase, TracePhase::DecodeEnd { frame_seq, .. } if frame_seq == seq))
+    };
+    assert!(decoded(7), "{marks:?}");
+    assert!(!decoded(8), "{marks:?}");
+    assert!(
+        marks
+            .iter()
+            .any(|m| m.phase == TracePhase::RenderEnd { frame_seq: 8 }),
+        "the picture is still drawn and timed: {marks:?}"
+    );
+}
+
 #[wasm_bindgen_test]
 async fn a_session_reset_forgets_the_traced_frame() {
     let mut r = new_renderer("auto").await;

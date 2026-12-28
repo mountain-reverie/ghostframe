@@ -57,6 +57,9 @@ struct TraceFrameState {
     frame_seq: u32,
     /// Timestamps of CPU CDF 5/3 reconstruction applied before paint.
     decode: Option<(u64, u64)>,
+    /// An H.264 picture: WebCodecs already decoded it, so the tile flush must
+    /// not be timed as its decode.
+    picture: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -78,7 +81,7 @@ fn emit_phases(
     kind: PaintPhaseKind,
 ) {
     for frame in frames {
-        if decoded_only && frame.decode.is_some() {
+        if decoded_only && (frame.picture || frame.decode.is_some()) {
             continue;
         }
         let frame_seq = frame.frame_seq;
@@ -374,6 +377,7 @@ impl WebRenderer {
         self.trace_frames.push(TraceFrameState {
             frame_seq,
             decode: None,
+            picture: false,
         });
         Some(self.trace_frames.len() - 1)
     }
@@ -910,8 +914,8 @@ impl WebRenderer {
             self.h264_dropped = self.h264_dropped.wrapping_add(1);
             return;
         }
-        if traced {
-            self.note_trace_frame(frame_seq);
+        if traced && let Some(index) = self.note_trace_frame(frame_seq) {
+            self.trace_frames[index].picture = true;
         }
         // Not `dirty`: a picture the ledger drops changes nothing, so only a
         // drawn one makes the tick present (`paint_tick`).
