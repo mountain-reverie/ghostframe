@@ -1795,6 +1795,67 @@ mod tests {
     }
 
     #[test]
+    fn server_only_clear_preserves_core_client_marks_and_new_marks_still_sync() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+
+        let (mut client_net, _base) = connecting_client();
+        let handle = crate::DiagnosticsHandle::default();
+        let flag = handle.capture_flag();
+        handle.set_trace_capture(true);
+        let mut seen_client_epoch = handle.trace_epoch();
+        let mut seen_server_epoch = handle.server_trace_epoch();
+        client_net.set_trace_capture(true, 0);
+        client_net
+            .set_trace_epoch_sources(handle.trace_epoch_arc(), handle.server_trace_epoch_arc());
+        client_net.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        client_net.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            180,
+        );
+        mirror_client_trace_marks_from(&mut client_net, &handle, &flag, &mut seen_client_epoch);
+        assert_eq!(handle.trace_stages_for(7).decode_us, Some(80));
+
+        handle.clear_server_trace_records();
+        mirror_server_trace_records(&mut client_net, &handle, &flag, &mut seen_server_epoch);
+        mirror_client_trace_marks_from(&mut client_net, &handle, &flag, &mut seen_client_epoch);
+        assert_eq!(
+            handle.trace_stages_for(7).decode_us,
+            Some(80),
+            "server-only clear keeps core client marks"
+        );
+        assert_eq!(handle.trace_mark_count(), 1);
+
+        // The client window's generation is unchanged, so later marks still
+        // land in the current window.
+        client_net.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 8,
+                decoder: TraceDecoder::CpuTile,
+            },
+            200,
+        );
+        client_net.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 8,
+                decoder: TraceDecoder::CpuTile,
+            },
+            260,
+        );
+        mirror_client_trace_marks_from(&mut client_net, &handle, &flag, &mut seen_client_epoch);
+        assert_eq!(handle.trace_stages_for(8).decode_us, Some(60));
+        assert_eq!(handle.trace_mark_count(), 2);
+    }
+
+    #[test]
     fn mirror_client_trace_marks_copies_only_while_capturing_and_clears_on_epoch() {
         use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
 

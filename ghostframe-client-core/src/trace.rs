@@ -265,6 +265,7 @@ pub struct FrameTraceMarks {
     /// Capture window these entries belong to (native only: the net thread
     /// advances it from the shared diagnostics epoch so a lazy clear drops
     /// old-window marks without dropping marks recorded after the clear).
+    #[cfg(not(target_arch = "wasm32"))]
     generation: u64,
 }
 
@@ -281,12 +282,9 @@ impl FrameTraceMarks {
         self.entries.clear();
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
     /// Move this table to `generation`, clearing entries from an older
     /// window. A no-op when the generation is unchanged.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_generation(&mut self, generation: u64) {
         if self.generation == generation {
             return;
