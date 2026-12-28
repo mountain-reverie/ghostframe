@@ -66,6 +66,9 @@ struct Held {
     echo: FrameEcho,
     /// Content of `echo.frame_seq` has been applied to the picture.
     applied: bool,
+    /// Client trace capture window that applied the content, when known.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_epoch: Option<u64>,
 }
 
 /// Matches echoes to the presentation of their frame's content.
@@ -88,6 +91,8 @@ impl EchoTracker {
         self.held.push_back(Held {
             echo,
             applied: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_epoch: None,
         });
     }
 
@@ -101,25 +106,74 @@ impl EchoTracker {
         }
     }
 
+    /// Like [`EchoTracker::content_applied`], retaining the trace capture
+    /// window that applied the content so a later presentation can reject an
+    /// echo from an earlier window.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn content_applied_in_epoch(&mut self, frame_seq: u32, trace_epoch: u64) {
+        for h in &mut self.held {
+            if h.echo.frame_seq == frame_seq {
+                h.applied = true;
+                h.trace_epoch = Some(trace_epoch);
+            }
+        }
+    }
+
     /// The picture was presented at `now_us` (the client's monotonic clock, the
     /// one INPUT is stamped from). Returns the latency of every echo whose
     /// content this presentation is the first to show, oldest first, and
     /// forgets them.
     pub fn presented(&mut self, now_us: u64) -> Vec<InputLatency> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let now = client_time_us_from(now_us);
+            let mut out = Vec::new();
+            self.held.retain(|h| {
+                if !h.applied {
+                    return true;
+                }
+                out.push(InputLatency {
+                    total_us: now.wrapping_sub(h.echo.input_echo),
+                    server_us: h.echo.stages[0].saturating_add(h.echo.stages[1]),
+                    echo_source: h.echo.echo_source,
+                    frame_seq: h.echo.frame_seq,
+                    input_echo: h.echo.input_echo,
+                    stages: h.echo.stages,
+                });
+                false
+            });
+            out
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.presented_with_epoch(now_us)
+                .into_iter()
+                .map(|(latency, _)| latency)
+                .collect()
+        }
+    }
+
+    /// Like [`EchoTracker::presented`], pairing each latency with the trace
+    /// capture window in which its content was applied.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn presented_with_epoch(&mut self, now_us: u64) -> Vec<(InputLatency, Option<u64>)> {
         let now = client_time_us_from(now_us);
         let mut out = Vec::new();
         self.held.retain(|h| {
             if !h.applied {
                 return true;
             }
-            out.push(InputLatency {
-                total_us: now.wrapping_sub(h.echo.input_echo),
-                server_us: h.echo.stages[0].saturating_add(h.echo.stages[1]),
-                echo_source: h.echo.echo_source,
-                frame_seq: h.echo.frame_seq,
-                input_echo: h.echo.input_echo,
-                stages: h.echo.stages,
-            });
+            out.push((
+                InputLatency {
+                    total_us: now.wrapping_sub(h.echo.input_echo),
+                    server_us: h.echo.stages[0].saturating_add(h.echo.stages[1]),
+                    echo_source: h.echo.echo_source,
+                    frame_seq: h.echo.frame_seq,
+                    input_echo: h.echo.input_echo,
+                    stages: h.echo.stages,
+                },
+                h.trace_epoch,
+            ));
             false
         });
         out
@@ -158,6 +212,17 @@ mod tests {
         t.note(echo(1, 0));
         t.content_applied(2);
         assert!(t.presented(1_000).is_empty());
+    }
+
+    #[test]
+    fn presented_with_epoch_keeps_the_content_window() {
+        let mut t = EchoTracker::default();
+        t.note(echo(3, 0));
+        t.content_applied_in_epoch(3, 7);
+        let got = t.presented_with_epoch(1_000);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0.frame_seq, 3);
+        assert_eq!(got[0].1, Some(7));
     }
 
     #[test]

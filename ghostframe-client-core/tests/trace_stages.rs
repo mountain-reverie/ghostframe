@@ -183,6 +183,19 @@ fn apply_trace_phase_is_ignored_while_capture_is_off() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn trace_generation_catches_disable_and_reenable_between_checks() {
+    let mut core = ClientCore::new(ClientConfig::default(), 0);
+    let start = core.trace_generation();
+    core.set_trace_capture(true);
+    let on = core.trace_generation();
+    assert_ne!(on, start);
+    core.set_trace_capture(false);
+    core.set_trace_capture(true);
+    assert_ne!(core.trace_generation(), on, "off/on is a new window");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn trace_mark_generation_follows_the_shared_epoch_on_each_write() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -229,5 +242,10 @@ fn trace_mark_generation_follows_the_shared_epoch_on_each_write() {
         260,
     );
     assert_eq!(core.trace_marks().stages_for(2).decode_us, Some(60));
-    assert_eq!(core.trace_marks().len(), 1, "old-window mark cleared");
+    assert_eq!(
+        core.trace_marks().len(),
+        2,
+        "frame 1 keeps its new-window end mark and frame 2 is retained"
+    );
+    assert_eq!(core.trace_marks().stages_for(1).decode_us, None);
 }

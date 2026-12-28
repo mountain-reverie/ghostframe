@@ -95,19 +95,30 @@ pub(crate) enum RenderMsg {
 fn track_h264_results(
     echoes: &mut ghostframe_client_core::echo::EchoTracker,
     results: &[(u32, ghostframe_client_core::H264Outcome)],
+    trace_epoch: Option<u64>,
 ) {
     for (frame_seq, outcome) in results {
         if *outcome == ghostframe_client_core::H264Outcome::Decoded {
-            echoes.content_applied(*frame_seq);
+            match trace_epoch {
+                Some(epoch) => echoes.content_applied_in_epoch(*frame_seq, epoch),
+                None => echoes.content_applied(*frame_seq),
+            }
         }
     }
 }
 
-fn track_echo(echoes: &mut ghostframe_client_core::echo::EchoTracker, ev: &CoreEvent) {
+fn track_echo(
+    echoes: &mut ghostframe_client_core::echo::EchoTracker,
+    ev: &CoreEvent,
+    trace_epoch: Option<u64>,
+) {
     match ev {
         CoreEvent::InputEcho(e) => echoes.note(*e),
         CoreEvent::TileReady { frame_seq, .. } | CoreEvent::TilePayload { frame_seq, .. } => {
-            echoes.content_applied(*frame_seq)
+            match trace_epoch {
+                Some(epoch) => echoes.content_applied_in_epoch(*frame_seq, epoch),
+                None => echoes.content_applied(*frame_seq),
+            }
         }
         // H.264 content counts when the picture is decoded (`track_h264_results`),
         // not when the access unit is handed over: that publish still shows the
@@ -911,7 +922,10 @@ fn run_with_context(
                 }
                 RenderMsg::Core(ev) => {
                     tally.record(&ev);
-                    track_echo(&mut echoes, &ev);
+                    let trace_epoch = diagnostics
+                        .is_trace_capturing_fast()
+                        .then(|| diagnostics.trace_epoch());
+                    track_echo(&mut echoes, &ev, trace_epoch);
                     got_event |= handle_core_event(&env, &mut renderer, &mut cdf53_gpu, ev);
                 }
                 RenderMsg::SlabTile {
@@ -922,7 +936,11 @@ fn run_with_context(
                 } => {
                     tally.tile_ready += 1;
                     tally.tile_slab += 1;
-                    echoes.content_applied(frame_seq);
+                    if diagnostics.is_trace_capturing_fast() {
+                        echoes.content_applied_in_epoch(frame_seq, diagnostics.trace_epoch());
+                    } else {
+                        echoes.content_applied(frame_seq);
+                    }
                     got_event |= handle_slab_tile(
                         &mut renderer,
                         upload_pool.as_ref(),
@@ -985,7 +1003,10 @@ fn run_with_context(
                 }
                 Ok(RenderMsg::Core(ev)) => {
                     tally.record(&ev);
-                    track_echo(&mut echoes, &ev);
+                    let trace_epoch = diagnostics
+                        .is_trace_capturing_fast()
+                        .then(|| diagnostics.trace_epoch());
+                    track_echo(&mut echoes, &ev, trace_epoch);
                     got_event |= handle_core_event(&env, &mut renderer, &mut cdf53_gpu, ev);
                 }
                 Ok(RenderMsg::SlabTile {
@@ -996,7 +1017,11 @@ fn run_with_context(
                 }) => {
                     tally.tile_ready += 1;
                     tally.tile_slab += 1;
-                    echoes.content_applied(frame_seq);
+                    if diagnostics.is_trace_capturing_fast() {
+                        echoes.content_applied_in_epoch(frame_seq, diagnostics.trace_epoch());
+                    } else {
+                        echoes.content_applied(frame_seq);
+                    }
                     got_event |= handle_slab_tile(
                         &mut renderer,
                         upload_pool.as_ref(),
@@ -1025,7 +1050,10 @@ fn run_with_context(
         // the IDR request all hang off it.
         if let Some(r) = renderer.as_mut() {
             let results = r.take_h264_results();
-            track_h264_results(&mut echoes, &results);
+            let trace_epoch = diagnostics
+                .is_trace_capturing_fast()
+                .then(|| diagnostics.trace_epoch());
+            track_h264_results(&mut echoes, &results, trace_epoch);
             for (frame_seq, outcome) in results {
                 result_sink(frame_seq, outcome);
             }
@@ -1112,27 +1140,28 @@ fn run_with_context(
                     let presented_at_us = now_instant
                         .saturating_duration_since(clock_base)
                         .as_micros() as u64;
-                    pf.input_latency = echoes.presented(presented_at_us).into_iter().next_back();
+                    let presented = echoes.presented_with_epoch(presented_at_us);
+                    let chosen = presented.into_iter().next_back();
+                    let content_epoch = chosen.as_ref().and_then(|(_, epoch)| *epoch);
+                    pf.input_latency = chosen.map(|(latency, _)| latency);
                     if diagnostics.is_trace_capturing_fast()
                         && let Some(latency) = pf.input_latency
-                    {
-                        let epoch = diagnostics.trace_epoch();
-                        if let Some(latch_us) = clock
+                        && let Some(epoch) = content_epoch
+                        && let Some(latch_us) = clock
                             .predicted_presentation_after(now_instant)
                             .and_then(|when| when.checked_duration_since(now_instant))
                             .and_then(|delay| u32::try_from(delay.as_micros()).ok())
-                        {
-                            diagnostics.apply_trace_phase_if_epoch(
-                                TracePhase::PresentLatch {
-                                    frame_seq: latency.frame_seq,
-                                    latch_us,
-                                },
-                                presented_at_us,
-                                epoch,
-                            );
-                        }
+                    {
+                        diagnostics.apply_trace_phase_if_epoch(
+                            TracePhase::PresentLatch {
+                                frame_seq: latency.frame_seq,
+                                latch_us,
+                            },
+                            presented_at_us,
+                            epoch,
+                        );
                     }
-                    diagnostics.record_publish(&pf, presented_at_us);
+                    diagnostics.record_publish_in_epoch(&pf, presented_at_us, content_epoch);
                     maybe_dump_export(r, &pf, &mut export_dumps, &dump_cfg);
                     let frame_id = pf.frame_id;
                     *published.lock().unwrap_or_else(|e| e.into_inner()) = Some(pf);
@@ -1325,6 +1354,37 @@ mod tests {
         assert!(handle.state().lock().unwrap().trace_samples.is_empty());
     }
 
+    #[test]
+    fn an_echo_from_an_earlier_capture_window_is_not_a_trace_sample() {
+        let handle = crate::DiagnosticsHandle::default();
+        handle.set_trace_capture(true);
+        let old_epoch = handle.trace_epoch();
+        handle.clear_trace_marks();
+        let latency = ghostframe_client_core::echo::InputLatency {
+            total_us: 1_250,
+            server_us: 400,
+            echo_source: 1,
+            frame_seq: 9,
+            input_echo: 900,
+            stages: [250, 150],
+        };
+        let mut frame = a_published_frame();
+        frame.input_latency = Some(latency);
+        handle.record_publish_in_epoch(&frame, 12_500, Some(old_epoch));
+        assert!(
+            handle.trace_samples().is_empty(),
+            "an old-window echo must not enter the new trace ring"
+        );
+        assert_eq!(
+            handle.state().lock().unwrap().last_input_latency,
+            Some(latency),
+            "the latency reading itself is preserved"
+        );
+        let current_epoch = handle.trace_epoch();
+        handle.record_publish_in_epoch(&frame, 13_000, Some(current_epoch));
+        assert_eq!(handle.trace_samples().len(), 1);
+    }
+
     /// An echo is presented by the content of its own frame, whichever kind
     /// (a tile, an H.264 access unit), and by no other frame's.
     #[test]
@@ -1355,20 +1415,20 @@ mod tests {
             payload: Vec::new(),
         };
         let mut t = EchoTracker::default();
-        track_echo(&mut t, &echo(5));
-        track_echo(&mut t, &echo(6));
-        track_echo(&mut t, &tile(4));
+        track_echo(&mut t, &echo(5), None);
+        track_echo(&mut t, &echo(6), None);
+        track_echo(&mut t, &tile(4), None);
         assert!(t.presented(1_000).is_empty(), "another frame's tile");
-        track_echo(&mut t, &tile(5));
+        track_echo(&mut t, &tile(5), None);
         // Handing the access unit to the decoder shows no new picture: nothing yet.
-        track_echo(&mut t, &h264(6));
+        track_echo(&mut t, &h264(6), None);
         let got = t.presented(1_050);
         assert_eq!(got.len(), 1, "only the tile frame: {got:?}");
         // The renderer reports frame 6's picture decoded (a NotOutput does not count).
         use ghostframe_client_core::H264Outcome;
-        track_h264_results(&mut t, &[(6, H264Outcome::NotOutput)]);
+        track_h264_results(&mut t, &[(6, H264Outcome::NotOutput)], None);
         assert!(t.presented(1_080).is_empty());
-        track_h264_results(&mut t, &[(6, H264Outcome::Decoded)]);
+        track_h264_results(&mut t, &[(6, H264Outcome::Decoded)], None);
         let got = t.presented(1_100);
         assert_eq!(got.len(), 1);
         assert!(got.iter().all(|l| l.total_us == 1_000 && l.server_us == 30));

@@ -984,12 +984,15 @@ impl Renderer {
         self.h264_results
             .extend(self.h264_pending.fed(frame_seq, self.trace_generation));
         let frame_count = frames.len();
-        let mut traced_frames = Vec::with_capacity(frame_count);
-        for frame in frames {
-            let generation = self.h264_pending.generation_of(frame.pts());
+        let generations = self.trace_hook.is_some().then(|| {
+            frames
+                .iter()
+                .map(|frame| self.h264_pending.generation_of(frame.pts()))
+                .collect::<Vec<_>>()
+        });
+        for frame in &frames {
             let answers = self.h264_pending.output(frame.pts());
             self.h264_results.extend(answers);
-            traced_frames.push((frame, generation));
         }
         let pending = self.h264_pending.len();
         if pending > crate::h264_pending::WARN_PENDING {
@@ -1019,7 +1022,7 @@ impl Renderer {
             "decode_h264: decoder.decode stall"
         );
 
-        self.blit_h264_frames(ctx, frame_seq, traced_frames);
+        self.blit_h264_frames(ctx, frame_seq, frames, generations);
         Ok(())
     }
 
@@ -1067,10 +1070,16 @@ impl Renderer {
         &mut self,
         ctx: &WgpuContext,
         frame_seq: u32,
-        frames: Vec<(ghostframe_client_h264::decoder::HwFrame, Option<u64>)>,
+        frames: Vec<ghostframe_client_h264::decoder::HwFrame>,
+        generations: Option<Vec<Option<u64>>>,
     ) -> bool {
         let mut any_blitted = false;
-        for (frame, generation) in frames {
+        for (generation_index, frame) in frames.into_iter().enumerate() {
+            let generation = generations
+                .as_ref()
+                .and_then(|generations| generations.get(generation_index))
+                .copied()
+                .flatten();
             let seq = h264_picture_seq(&frame);
             if seq.is_some_and(|s| self.tiles.h264_stale(s)) {
                 // Older than a paint already on screen (a tile of a later
@@ -1088,22 +1097,10 @@ impl Renderer {
             let previous_trace = self.trace_frame;
             if trace_this {
                 self.trace_frame = Some(draw_seq);
-                self.emit_trace(TracePhase::DecodeEnd {
-                    frame_seq: draw_seq,
-                    decoder: h264_trace_decoder(),
-                });
-                self.emit_trace(TracePhase::RenderStart {
-                    frame_seq: draw_seq,
-                });
             }
-            let drawn = self.blit_h264_frame(ctx, draw_seq, &frame);
-            if trace_this {
-                self.emit_trace(TracePhase::RenderEnd {
-                    frame_seq: draw_seq,
-                });
-                if !drawn {
-                    self.trace_frame = previous_trace;
-                }
+            let drawn = self.blit_h264_frame(ctx, draw_seq, &frame, trace_this.then_some(draw_seq));
+            if trace_this && !drawn {
+                self.trace_frame = previous_trace;
             }
             if drawn {
                 any_blitted = true;
@@ -1179,12 +1176,15 @@ impl Renderer {
         // A picture that came out after the call that fed it: this is where
         // its frame ack is owed.
         let frame_count = frames.len();
-        let mut traced_frames = Vec::with_capacity(frame_count);
-        for frame in frames {
-            let generation = self.h264_pending.generation_of(frame.pts());
+        let generations = self.trace_hook.is_some().then(|| {
+            frames
+                .iter()
+                .map(|frame| self.h264_pending.generation_of(frame.pts()))
+                .collect::<Vec<_>>()
+        });
+        for frame in &frames {
             let answers = self.h264_pending.output(frame.pts());
             self.h264_results.extend(answers);
-            traced_frames.push((frame, generation));
         }
         // Same ordering rule as `decode_h264`: batched tile work for the
         // older framebuffer state lands before the full-frame draw.
@@ -1196,7 +1196,7 @@ impl Renderer {
         }
         let frame_seq = self.h264_last_frame_seq.unwrap_or(0);
         tracing::debug!(frame_seq, frame_count, "poll_h264: late frames ready");
-        let drew = self.blit_h264_frames(ctx, frame_seq, traced_frames);
+        let drew = self.blit_h264_frames(ctx, frame_seq, frames, generations);
         Ok(drew)
     }
 
@@ -1227,7 +1227,7 @@ impl Renderer {
                     if seq.is_some_and(|s| self.tiles.h264_stale(s)) {
                         continue;
                     }
-                    if self.blit_h264_frame(ctx, seq.unwrap_or(frame_seq), &frame) {
+                    if self.blit_h264_frame(ctx, seq.unwrap_or(frame_seq), &frame, None) {
                         any_blitted = true;
                         if let Some(s) = seq {
                             self.h264_picture_drawn(s);
@@ -1296,6 +1296,7 @@ impl Renderer {
         ctx: &WgpuContext,
         frame_seq: u32,
         frame: &ghostframe_client_h264::decoder::HwFrame,
+        trace_seq: Option<u32>,
     ) -> bool {
         // A decoded size that disagrees with the framebuffer means the tile
         // stream's FrameDimensions and the H.264 SPS disagree. Blitting
@@ -1352,6 +1353,19 @@ impl Renderer {
         )]
         let map_us = map_start.elapsed().as_micros() as u64;
         tracing::debug!(frame_seq, map_us, "blit_h264_frame: map_dmabuf stall");
+        if let Some(seq) = trace_seq {
+            emit_trace_hook(
+                &mut self.trace_hook,
+                TracePhase::DecodeEnd {
+                    frame_seq: seq,
+                    decoder: h264_trace_decoder(),
+                },
+            );
+            emit_trace_hook(
+                &mut self.trace_hook,
+                TracePhase::RenderStart { frame_seq: seq },
+            );
+        }
         let imported = match &mapped {
             Ok(m) => crate::import::import_nv12(ctx, m.planes()).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -1390,6 +1404,12 @@ impl Renderer {
                 }
                 let Some((luma, chroma)) = frame.download_nv12() else {
                     tracing::warn!(frame_seq, "H.264 CPU download failed");
+                    if let Some(seq) = trace_seq {
+                        emit_trace_hook(
+                            &mut self.trace_hook,
+                            TracePhase::RenderEnd { frame_seq: seq },
+                        );
+                    }
                     return false;
                 };
                 let (luma_tex, chroma_tex) =
@@ -1429,6 +1449,12 @@ impl Renderer {
         // `mapped` drops here, at the end of this function -- after both
         // draw calls above, not before either of them. See this function's
         // doc for why that matters and what it does not guarantee.
+        if let Some(seq) = trace_seq {
+            emit_trace_hook(
+                &mut self.trace_hook,
+                TracePhase::RenderEnd { frame_seq: seq },
+            );
+        }
         true
     }
 }

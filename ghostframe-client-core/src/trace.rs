@@ -218,6 +218,7 @@ impl FrameTraceMark {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn merge_missing(&mut self, other: &Self) -> bool {
         fn fill(slot: &mut Option<u64>, from: Option<u64>) -> bool {
             if slot.is_none() && from.is_some() {
@@ -428,6 +429,7 @@ impl FrameTraceMarks {
     /// capacity eviction, so a destination-only timing field survives when
     /// its frame is evicted by an early incoming entry and reintroduced by a
     /// later one. Returns whether any entry or field changed.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn merge_from(&mut self, other: &FrameTraceMarks) -> bool {
         let mut changed = false;
         // Fill matching destination entries first, before any capacity
@@ -453,9 +455,10 @@ impl FrameTraceMarks {
             })
             .count();
         if new_count > 0 {
-            // Evict destination-only entries from the oldest end, never one
-            // the incoming table will match or add.
-            let mut to_evict = new_count;
+            // Evict only as many destination-only entries as the union needs
+            // to fit; never one the incoming table will match or add.
+            let mut to_evict =
+                (self.entries.len() + new_count).saturating_sub(FRAME_TRACE_MARKS_CAPACITY);
             while to_evict > 0 {
                 let Some(index) = self.entries.iter().position(|entry| {
                     !other
@@ -821,6 +824,14 @@ mod tests {
             !dst.merge_from(&FrameTraceMarks::default()),
             "merging an empty table changes nothing"
         );
+
+        let mut room = FrameTraceMarks::default();
+        room.note_datagram(1, 10, TraceCodec::Tile);
+        let mut incoming = FrameTraceMarks::default();
+        incoming.note_ready(2, 20, TraceCodec::Tile);
+        assert!(room.merge_from(&incoming));
+        assert_eq!(room.len(), 2, "space available must not evict frame 1");
+        assert_eq!(room.stages_for(1).codec, TraceCodec::Tile);
 
         let mut later = FrameTraceMarks::default();
         later.note_ready(7, 999, TraceCodec::Tile);
