@@ -32,7 +32,7 @@ async fn new_renderer(cdf53: &str) -> WebRenderer {
     let mut r = WebRenderer::create(canvas, cdf53.to_string())
         .await
         .unwrap_or_else(|e| panic!("WebRenderer::create: {e:?}"));
-    r.set_trace_capture(true);
+    r.set_trace_capture(true, 1);
     r
 }
 
@@ -127,6 +127,26 @@ async fn traced_paint_records_tile_render_and_present_phases() {
         r.paint_tick_js(4_000),
         0,
         "nothing changed on the next tick"
+    );
+}
+
+#[wasm_bindgen_test]
+async fn a_capture_generation_change_drops_queued_trace_but_keeps_the_frame() {
+    let mut r = new_renderer("auto").await;
+    r.apply(dims(64, 64)).expect("resize");
+    r.apply(solid(7, 0, 0, RED)).expect("tile");
+    // An off/on toggle that the renderer did not observe in between still
+    // advances the capture generation.
+    r.set_trace_capture(true, 2);
+    let mut marks = Vec::new();
+    assert_eq!(
+        r.paint_tick_js_traced(2_000, Some(&mut marks)),
+        1,
+        "pending display work survives a trace window change"
+    );
+    assert!(
+        marks.is_empty(),
+        "the queued old-window decode marks must be discarded: {marks:?}"
     );
 }
 

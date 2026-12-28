@@ -266,11 +266,17 @@ impl std::fmt::Debug for NativeDiagnosticsState {
 
 impl NativeDiagnosticsState {
     /// Record one echoed latency on a successful publish. A frame without an
-    /// echo leaves the last observed latency in place; trace samples are
-    /// recorded only while capture is enabled.
-    pub(crate) fn record_latency(&mut self, latency: InputLatency, presented_at_us: u64) {
+    /// echo leaves the last observed latency in place; a trace sample is
+    /// recorded only while capture is enabled in the same capture window
+    /// (`trace_epoch`) that applied the frame's content.
+    pub(crate) fn record_latency(
+        &mut self,
+        latency: InputLatency,
+        presented_at_us: u64,
+        trace_epoch: Option<u64>,
+    ) {
         self.last_input_latency = Some(latency);
-        if self.trace_capture {
+        if self.trace_capture && trace_epoch == Some(self.trace_epoch) {
             let client = self.trace_marks.take_stages(latency.frame_seq);
             self.trace_samples
                 .push(TraceSample::from_latency_with_client(
@@ -402,15 +408,28 @@ impl DiagnosticsHandle {
         self.frames_presented.load(AtomicOrdering::Relaxed)
     }
 
-    /// Record one published frame. Off the latency/capture path this is two
-    /// atomics and no mutex. Called by the render thread for every publish.
+    /// Record one published frame in the current capture window. Off the
+    /// latency/capture path this is two atomics and no mutex. Called by the
+    /// render thread for every publish.
+    #[cfg(test)]
     pub(crate) fn record_publish(&self, frame: &PublishedFrame, presented_at_us: u64) {
+        self.record_publish_in_epoch(frame, presented_at_us, Some(self.trace_epoch()));
+    }
+
+    /// Record one published frame, attributing its trace sample to the capture
+    /// window `trace_epoch` that applied the frame's content.
+    pub(crate) fn record_publish_in_epoch(
+        &self,
+        frame: &PublishedFrame,
+        presented_at_us: u64,
+        trace_epoch: Option<u64>,
+    ) {
         self.frames_presented.fetch_add(1, AtomicOrdering::Relaxed);
         if let Some(latency) = frame.input_latency {
             self.state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .record_latency(latency, presented_at_us);
+                .record_latency(latency, presented_at_us, trace_epoch);
         }
         self.bump_revision();
     }

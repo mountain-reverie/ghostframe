@@ -53,6 +53,13 @@ fn console_warn(msg: &str) {
 }
 
 #[derive(Clone, Copy)]
+struct TraceFrameState {
+    frame_seq: u32,
+    /// Timestamps of CPU CDF 5/3 reconstruction applied before paint.
+    decode: Option<(u64, u64)>,
+}
+
+#[derive(Clone, Copy)]
 enum PaintPhaseKind {
     DecodeStart(TraceDecoder),
     DecodeEnd(TraceDecoder),
@@ -66,14 +73,15 @@ enum PaintPhaseKind {
 fn emit_phases(
     marks: &mut Option<&mut Vec<PaintTraceMark>>,
     clock: &mut impl FnMut() -> u64,
-    frames: &[u32],
-    skip: &[u32],
+    frames: &[TraceFrameState],
+    decoded_only: bool,
     kind: PaintPhaseKind,
 ) {
-    for &frame_seq in frames {
-        if skip.contains(&frame_seq) {
+    for frame in frames {
+        if decoded_only && frame.decode.is_some() {
             continue;
         }
+        let frame_seq = frame.frame_seq;
         let phase = match kind {
             PaintPhaseKind::DecodeStart(decoder) => TracePhase::DecodeStart { frame_seq, decoder },
             PaintPhaseKind::DecodeEnd(decoder) => TracePhase::DecodeEnd { frame_seq, decoder },
@@ -153,13 +161,17 @@ pub struct WebRenderer {
     paint_us: Vec<u32>,
     /// Whether the app currently captures client trace stages.
     trace_capture: bool,
+    /// Capture-window generation the renderer's trace backlog belongs to.
+    trace_generation: u64,
     /// Every frame seq whose tile or H.264 content contributed since the last
-    /// traced tick; paint phases attach to each of them.
-    trace_frames: Vec<u32>,
-    /// Decode marks recorded while applying events (CPU CDF 5/3
-    /// reconstruction), drained into the next traced paint tick.
-    pending_trace_marks: Vec<PaintTraceMark>,
+    /// traced tick, with any pre-paint CPU CDF decode timestamps.
+    trace_frames: Vec<TraceFrameState>,
 }
+
+/// Bound on frames retained before the next paint, so a hidden tab that keeps
+/// receiving datagrams cannot grow a trace backlog past the core's per-frame
+/// table.
+const TRACE_BACKLOG_MAX: usize = 32;
 
 impl Drop for WebRenderer {
     /// wgpu's WebGPU backend frees nothing on drop: every buffer and texture
@@ -327,26 +339,43 @@ impl WebRenderer {
             decode_errors: Vec::new(),
             paint_us: Vec::new(),
             trace_capture: false,
+            trace_generation: 0,
             trace_frames: Vec::new(),
-            pending_trace_marks: Vec::new(),
         })
     }
 
-    /// Enable or disable the capture-gated paint trace. Off keeps the paint
-    /// path free of frame-list allocations and pending mark storage.
-    pub fn set_trace_capture(&mut self, on: bool) {
-        if self.trace_capture == on {
+    /// Keep the renderer's capture-gated paint trace in step with the core's
+    /// Boolean capture state and window generation. A generation change clears
+    /// a stale backlog before new trace data is recorded, while pending display
+    /// work is preserved.
+    pub fn set_trace_capture(&mut self, on: bool, generation: u64) {
+        if self.trace_capture == on && self.trace_generation == generation {
             return;
         }
         self.trace_capture = on;
+        self.trace_generation = generation;
         self.trace_frames.clear();
-        self.pending_trace_marks.clear();
     }
 
-    fn note_trace_frame(&mut self, frame_seq: u32) {
-        if self.trace_capture && !self.trace_frames.contains(&frame_seq) {
-            self.trace_frames.push(frame_seq);
+    fn note_trace_frame(&mut self, frame_seq: u32) -> Option<usize> {
+        if !self.trace_capture {
+            return None;
         }
+        if let Some(index) = self
+            .trace_frames
+            .iter()
+            .position(|frame| frame.frame_seq == frame_seq)
+        {
+            return Some(index);
+        }
+        if self.trace_frames.len() >= TRACE_BACKLOG_MAX {
+            self.trace_frames.remove(0);
+        }
+        self.trace_frames.push(TraceFrameState {
+            frame_seq,
+            decode: None,
+        });
+        Some(self.trace_frames.len() - 1)
     }
 
     /// Where CDF 5/3 tiles are reconstructed, from what the tile renderer
@@ -482,18 +511,21 @@ impl WebRenderer {
         let started = now_ms();
         let mut trace_clock = || (now_ms() * 1000.0).round() as u64;
         let trace_frames = std::mem::take(&mut self.trace_frames);
-        let mut predecoded = Vec::new();
         if let Some(out) = marks.as_mut() {
-            for mark in self.pending_trace_marks.drain(..) {
-                if let TracePhase::DecodeStart { frame_seq, .. } = mark.phase
-                    && !predecoded.contains(&frame_seq)
-                {
-                    predecoded.push(frame_seq);
+            for frame in &trace_frames {
+                if let Some((start_us, end_us)) = frame.decode {
+                    let frame_seq = frame.frame_seq;
+                    let decoder = TraceDecoder::CpuTile;
+                    out.push(PaintTraceMark {
+                        phase: TracePhase::DecodeStart { frame_seq, decoder },
+                        at_us: start_us,
+                    });
+                    out.push(PaintTraceMark {
+                        phase: TracePhase::DecodeEnd { frame_seq, decoder },
+                        at_us: end_us,
+                    });
                 }
-                out.push(mark);
             }
-        } else {
-            self.pending_trace_marks.clear();
         }
         let tile_work = self.dirty || self.tiles.has_deferred_work();
         let trace_work = !trace_frames.is_empty() && (tile_work || !self.pending_h264.is_empty());
@@ -509,7 +541,7 @@ impl WebRenderer {
                     &mut marks,
                     &mut trace_clock,
                     &trace_frames,
-                    &predecoded,
+                    true,
                     PaintPhaseKind::DecodeStart(decoder),
                 );
             }
@@ -517,7 +549,7 @@ impl WebRenderer {
                 &mut marks,
                 &mut trace_clock,
                 &trace_frames,
-                &[],
+                false,
                 PaintPhaseKind::RenderStart,
             );
         }
@@ -544,7 +576,7 @@ impl WebRenderer {
                 &mut marks,
                 &mut trace_clock,
                 &trace_frames,
-                &predecoded,
+                true,
                 PaintPhaseKind::DecodeEnd(decoder),
             );
         }
@@ -559,7 +591,7 @@ impl WebRenderer {
                 &mut marks,
                 &mut trace_clock,
                 &trace_frames,
-                &[],
+                false,
                 PaintPhaseKind::RenderEnd,
             );
         }
@@ -577,7 +609,7 @@ impl WebRenderer {
                     &mut marks,
                     &mut trace_clock,
                     &trace_frames,
-                    &[],
+                    false,
                     PaintPhaseKind::PresentStart,
                 );
             }
@@ -587,7 +619,7 @@ impl WebRenderer {
                         &mut marks,
                         &mut trace_clock,
                         &trace_frames,
-                        &[],
+                        false,
                         PaintPhaseKind::PresentEnd,
                     );
                     self.trace_frames = trace_frames;
@@ -600,7 +632,7 @@ impl WebRenderer {
                     &mut marks,
                     &mut trace_clock,
                     &trace_frames,
-                    &[],
+                    false,
                     PaintPhaseKind::PresentEnd,
                 );
             }
@@ -738,7 +770,6 @@ impl WebRenderer {
             self.errors.push(format!("session reset: {e}"));
         }
         self.trace_frames.clear();
-        self.pending_trace_marks.clear();
         self.dirty = true;
     }
 }
@@ -748,9 +779,17 @@ impl TileSink for WebRenderer {
         if let Event::FrameDimensions { width, height } = ev {
             return self.resize(width, height);
         }
-        if let Event::TileReady { frame_seq, .. } | Event::TilePayload { frame_seq, .. } = &ev {
-            self.note_trace_frame(*frame_seq);
-        }
+        let trace_index = match &ev {
+            Event::TileReady { frame_seq, .. } | Event::TilePayload { frame_seq, .. } => {
+                self.note_trace_frame(*frame_seq)
+            }
+            Event::FrameDimensions { .. }
+            | Event::NeedsH264 { .. }
+            | Event::DecodeError { .. }
+            | Event::PaletteUpdated { .. }
+            | Event::InputEcho(_)
+            | Event::Evicted { .. } => None,
+        };
         let cdf_cpu = self.trace_capture
             && !self.tiles.cdf53_gpu_enabled()
             && matches!(
@@ -766,15 +805,16 @@ impl TileSink for WebRenderer {
             let start_us = (now_ms() * 1000.0).round() as u64;
             let result = self.tiles.apply_event(&self.device, &self.queue, ev);
             let end_us = (now_ms() * 1000.0).round() as u64;
-            let decoder = TraceDecoder::CpuTile;
-            self.pending_trace_marks.push(PaintTraceMark {
-                phase: TracePhase::DecodeStart { frame_seq, decoder },
-                at_us: start_us,
-            });
-            self.pending_trace_marks.push(PaintTraceMark {
-                phase: TracePhase::DecodeEnd { frame_seq, decoder },
-                at_us: end_us,
-            });
+            if let Some(index) = trace_index
+                && let Some(frame) = self.trace_frames.get_mut(index)
+                && frame.frame_seq == frame_seq
+            {
+                if let Some((_, end)) = frame.decode.as_mut() {
+                    *end = end_us;
+                } else {
+                    frame.decode = Some((start_us, end_us));
+                }
+            }
             return result.map_err(|e| e.to_string());
         }
         self.tiles
@@ -862,12 +902,21 @@ impl WebRenderer {
     /// Hand over a decoded `VideoFrame` (ownership: this renderer closes it)
     /// with the `frame_seq` of its access unit.
     pub fn push_h264(&mut self, frame: JsValue, frame_seq: u32) {
+        self.push_h264_with_trace(frame, frame_seq, true);
+    }
+
+    /// Like [`WebRenderer::push_h264`], optionally leaving the picture out of
+    /// paint trace attribution (an output belonging to an earlier capture
+    /// window still draws and acknowledges normally).
+    pub(crate) fn push_h264_with_trace(&mut self, frame: JsValue, frame_seq: u32, traced: bool) {
         if self.h264.is_none() {
             raw::close_frame(&frame);
             self.h264_dropped = self.h264_dropped.wrapping_add(1);
             return;
         }
-        self.note_trace_frame(frame_seq);
+        if traced {
+            self.note_trace_frame(frame_seq);
+        }
         // Not `dirty`: a picture the ledger drops changes nothing, so only a
         // drawn one makes the tick present (`paint_tick`).
         self.pending_h264.push(PendingPicture {

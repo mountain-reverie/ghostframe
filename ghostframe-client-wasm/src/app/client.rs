@@ -2,6 +2,7 @@
 //! The browser client (port of `main.ts`'s `main()`).
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
 use ghostframe_client_core::decode_error_batcher::DecodeErrorBatcher;
@@ -108,6 +109,9 @@ pub struct App {
     /// per arming would be freed while the browser still holds it).
     timer_cb: Closure<dyn FnMut()>,
     decoder: Option<FrameDecoder<WebCodec>>,
+    /// Capture window of H.264 access units submitted while capture was on,
+    /// so delayed decoder output can be attributed or rejected by window.
+    h264_trace_epochs: VecDeque<(u32, u64)>,
     decode_errors: DecodeErrorBatcher,
     nack_sent: u32,
     raf_ticks: u32,
@@ -142,6 +146,12 @@ impl Drop for App {
 }
 
 impl App {
+    #[inline(never)]
+    fn trace_window(&self) -> (bool, u64) {
+        let core = self.core.borrow();
+        (core.is_trace_capturing(), core.trace_generation())
+    }
+
     /// `Rc::new_cyclic`, so decoder callbacks can find the app.
     pub fn new(parts: AppParts) -> Rc<RefCell<App>> {
         Rc::new_cyclic(|me: &Weak<RefCell<App>>| {
@@ -189,6 +199,7 @@ impl App {
                 flush_timer,
                 timer_cb,
                 decoder: None,
+                h264_trace_epochs: VecDeque::new(),
                 decode_errors: DecodeErrorBatcher::new(),
                 nack_sent: 0,
                 raf_ticks: 0,
@@ -318,8 +329,9 @@ impl App {
         self.note_echoes(&events);
         // The renderer's borrow ends with this statement.
         let routed = {
+            let (capturing, generation) = self.trace_window();
             let mut renderer = self.renderer.borrow_mut();
-            renderer.set_trace_capture(self.core.borrow().is_trace_capturing());
+            renderer.set_trace_capture(capturing, generation);
             route(events, &mut *renderer)
         };
         self.handle_routed(routed);
@@ -398,20 +410,36 @@ impl App {
                 }
             }
         }
-        if self.core.borrow().is_trace_capturing() {
-            let at_us = now_us();
-            self.core.borrow_mut().apply_trace_phase(
-                TracePhase::DecodeStart {
-                    frame_seq,
-                    decoder: TraceDecoder::WebCodecs,
-                },
-                at_us,
-            );
-        }
-        if let Some(d) = self.decoder.as_mut()
-            && let Err(e) = d.decode(payload, key, frame_seq)
+        let mut trace_epoch = None;
         {
-            self.swallowed(e);
+            let mut core = self.core.borrow_mut();
+            if core.is_trace_capturing() {
+                trace_epoch = Some(core.trace_generation());
+                let at_us = now_us();
+                core.apply_trace_phase(
+                    TracePhase::DecodeStart {
+                        frame_seq,
+                        decoder: TraceDecoder::WebCodecs,
+                    },
+                    at_us,
+                );
+            }
+        }
+        if let Some(d) = self.decoder.as_mut() {
+            match d.decode(payload, key, frame_seq) {
+                Ok(()) => {
+                    if let Some(epoch) = trace_epoch {
+                        if self.h264_trace_epochs.len() >= 32 {
+                            self.h264_trace_epochs.pop_front();
+                        }
+                        self.h264_trace_epochs.push_back((frame_seq, epoch));
+                    }
+                }
+                Err(e) => {
+                    self.h264_trace_epochs.clear();
+                    self.swallowed(e);
+                }
+            }
         }
         self.apply_decoder_notes();
     }
@@ -509,8 +537,15 @@ impl App {
             .as_mut()
             .is_some_and(|d| d.on_output(generation, seq));
         if wanted {
-            let capturing = self.core.borrow().is_trace_capturing();
-            if capturing {
+            let trace_epoch = self
+                .h264_trace_epochs
+                .iter()
+                .position(|(s, _)| *s == seq)
+                .and_then(|index| self.h264_trace_epochs.remove(index))
+                .map(|(_, epoch)| epoch);
+            let (capturing, generation) = self.trace_window();
+            let same_window = capturing && trace_epoch == Some(generation);
+            if same_window {
                 let at_us = now_us();
                 let mut core = self.core.borrow_mut();
                 core.apply_trace_phase(
@@ -523,8 +558,8 @@ impl App {
             }
             self.echo.content_applied(seq);
             let mut renderer = self.renderer.borrow_mut();
-            renderer.set_trace_capture(capturing);
-            renderer.push_h264(frame, seq);
+            renderer.set_trace_capture(capturing, generation);
+            renderer.push_h264_with_trace(frame, seq, same_window);
         } else {
             close_frame(&frame);
         }
@@ -533,6 +568,7 @@ impl App {
 
     pub fn on_decoder_error(&mut self, generation: u32, message: String) {
         console::error_2(&"Full-frame H264 decode error:".into(), &message.into());
+        self.h264_trace_epochs.clear();
         if let Some(d) = self.decoder.as_mut() {
             d.on_error(generation);
         }
@@ -552,8 +588,9 @@ impl App {
         let events = self.core.borrow_mut().on_timeout(now_us());
         self.note_echoes(&events);
         let routed = {
+            let (capturing, generation) = self.trace_window();
             let mut renderer = self.renderer.borrow_mut();
-            renderer.set_trace_capture(self.core.borrow().is_trace_capturing());
+            renderer.set_trace_capture(capturing, generation);
             route(events, &mut *renderer)
         };
         self.handle_routed(routed);
@@ -563,8 +600,9 @@ impl App {
         // Flush the renderer's tiles, draw pending H.264 pictures, present; its
         // errors stay for `take_error_strings`.
         let painted = {
+            let (capturing, generation) = self.trace_window();
             let mut r = self.renderer.borrow_mut();
-            let capturing = self.core.borrow().is_trace_capturing();
+            r.set_trace_capture(capturing, generation);
             if capturing {
                 let mut marks = Vec::new();
                 let painted = r.paint_tick_js_traced(now_us(), Some(&mut marks));
@@ -645,6 +683,7 @@ impl App {
     /// The transport closed: renderer first (it closes the VideoFrames it owns),
     /// then the decoder.
     pub fn on_session_reset(&mut self) {
+        self.h264_trace_epochs.clear();
         if let Ok(mut core) = self.core.try_borrow_mut() {
             core.clear_trace_marks();
         }

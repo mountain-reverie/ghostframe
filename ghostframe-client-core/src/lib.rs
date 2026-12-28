@@ -272,6 +272,9 @@ pub struct ClientCore {
     pub(crate) stats: ClientStats,
     /// Whether detailed trace samples are being captured.
     trace_capture: bool,
+    /// Monotonic capture-window generation, bumped whenever the core's
+    /// capture window is reset (toggle, clear, session reset).
+    trace_generation: u64,
     /// Bounded per-frame stage marks collected only while capturing.
     trace_marks: trace::FrameTraceMarks,
     /// Shared capture epoch for native mark writes; read before each mark so
@@ -322,6 +325,7 @@ impl ClientCore {
             records_malformed: 0,
             stats: ClientStats::new(now_us),
             trace_capture: false,
+            trace_generation: 0,
             trace_marks: trace::FrameTraceMarks::default(),
             #[cfg(not(target_arch = "wasm32"))]
             trace_mark_epoch: None,
@@ -509,9 +513,11 @@ impl ClientCore {
     /// On native builds this also tells the server to start/stop sending
     /// trace records; the browser build has no server trace path.
     pub fn set_trace_capture(&mut self, on: bool) {
-        #[cfg(not(target_arch = "wasm32"))]
         let changed = self.trace_capture != on;
         self.trace_capture = on;
+        if changed {
+            self.trace_generation = self.trace_generation.wrapping_add(1);
+        }
         if !on {
             self.trace_marks.clear();
             self.trace_samples.clear();
@@ -530,6 +536,11 @@ impl ClientCore {
     /// Whether detailed client diagnostics capture is enabled.
     pub fn is_trace_capturing(&self) -> bool {
         self.trace_capture
+    }
+
+    /// The current capture-window generation.
+    pub fn trace_generation(&self) -> u64 {
+        self.trace_generation
     }
 
     /// The bounded per-frame client stage marks, oldest first.
@@ -595,6 +606,7 @@ impl ClientCore {
     /// Drop in-flight client stage marks without changing the capture flag.
     pub fn clear_trace_marks(&mut self) {
         self.trace_marks.clear();
+        self.trace_generation = self.trace_generation.wrapping_add(1);
     }
 
     pub(crate) fn note_trace_datagram(
@@ -671,6 +683,7 @@ impl ClientCore {
     pub fn clear_trace_samples(&mut self) {
         self.trace_samples.clear();
         self.trace_marks.clear();
+        self.trace_generation = self.trace_generation.wrapping_add(1);
     }
 
     /// Ask the server to start (`true`) or stop (`false`) sending stats
