@@ -514,8 +514,6 @@ impl ClientNet {
     /// Feed one inbound datagram (received by the embedder's byte pump) into
     /// the QUIC state machine.
     pub fn handle_udp(&mut self, data: &[u8], remote: SocketAddr, now_us: u64) {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.sync_trace_generations();
         let now = self.instant(now_us);
         self.endpoint
             .drive_incoming(now, remote, None, BytesMut::from(data));
@@ -573,8 +571,6 @@ impl ClientNet {
     /// repair-status records) and writes it out over the QUIC
     /// connection / feedback stream.
     pub fn on_timeout(&mut self, now_us: u64) {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.sync_trace_generations();
         let now = self.instant(now_us);
         self.endpoint.drive_outgoing(now);
 
@@ -621,6 +617,11 @@ impl ClientNet {
     /// side effect (ACKs, NACKs, ...) is flushed out as WebTransport
     /// datagrams too — see `flush_core_outbox`.
     fn drain_connection_events(&mut self, now_us: u64) {
+        // Every core mutation from QUIC events passes through here; align
+        // its trace generations before any datagram/stream event can record
+        // a mark in an old capture window. Off when capture is off.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_trace_generations();
         // Computed before borrowing the endpoint's connection: `conn` keeps
         // that borrow for the rest of the drain, so methods taking `&self`
         // cannot be called while writing the return stream.
@@ -1313,12 +1314,6 @@ impl ClientNet {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_server_trace_generation(&mut self, generation: u64) {
         self.core.set_server_trace_generation(generation);
-    }
-
-    /// Drop only the core's server trace records without changing capture.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn clear_server_trace_records(&mut self) {
-        self.core.clear_server_trace_records();
     }
 
     /// Feed bytes read from the feedback stream's return half into the

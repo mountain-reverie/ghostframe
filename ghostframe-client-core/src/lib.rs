@@ -535,6 +535,7 @@ impl ClientCore {
     /// Set the capture-window generation of the client mark table. Changing
     /// it clears marks from the old window; marks recorded afterwards belong
     /// to the new generation.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_trace_mark_generation(&mut self, generation: u64) {
         self.trace_marks.set_generation(generation);
     }
