@@ -113,7 +113,7 @@ tree. The scope as built:
   stages are omitted while capture is off or expired, and browserless
   tile/H.264 stage presence (with a mutation check proving a dropped receive
   stage fails). Browser wasm links no OTel crate and stays under the unchanged
-  880 KiB gate (`900,948 B` raw, `366,001 B` gzip with the build's
+  880 KiB gate (`900,167 B` raw, `365,968 B` gzip with the build's
   `wasm-opt -Oz`).
 - **Deferred to Phase 2/3.** On-demand trigger/sampling/overhead guards (T8),
   trace summary UI (T9) and broader e2e coverage (T10) are tracked in issues

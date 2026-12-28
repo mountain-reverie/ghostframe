@@ -465,4 +465,8 @@ raw, 365,204 bytes gzip, still under the unchanged cap. After the second
 review round (client capture-window hardening, wasm multi-frame paint
 attribution, CPU CDF decode timing and off-path allocation fixes), the same
 build measures 900,948 bytes raw, 366,001 bytes gzip, still under the
-unchanged cap.
+unchanged cap. After the next review round (deferred per-frame epochs for
+latch/echo/sample attribution, wasm capture generations and bounded renderer
+trace backlog), `ci/build-web.sh` runs `wasm-opt -Oz --converge` so repeated
+size passes recover what one `-Oz` pass leaves; the same build measures
+900,167 bytes raw, 365,968 bytes gzip, still under the unchanged cap.
