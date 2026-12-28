@@ -459,4 +459,6 @@ whole-branch review follow-up fixes the same build measures 898,333 bytes raw,
 365,207 bytes gzip, still under the unchanged cap. The later capture-window
 generation follow-up (dropping stale-window marks without dropping post-clear
 marks) measures 898,350 bytes raw, 365,224 bytes gzip, still under the
-unchanged cap.
+unchanged cap. After cfg-gating the native-only generation state and moving
+epoch sync into the QUIC event drain, the same build measures 898,333 bytes
+raw, 365,204 bytes gzip, still under the unchanged cap.
