@@ -180,3 +180,54 @@ fn apply_trace_phase_is_ignored_while_capture_is_off() {
         "missing start is omitted, not zero-filled"
     );
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn trace_mark_generation_follows_the_shared_epoch_on_each_write() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let epoch = Arc::new(AtomicU64::new(0));
+    let mut core = ClientCore::new(ClientConfig::default(), 0);
+    core.set_trace_capture(true);
+    core.set_trace_mark_epoch_source(Arc::clone(&epoch));
+    core.apply_trace_phase(
+        TracePhase::DecodeStart {
+            frame_seq: 1,
+            decoder: TraceDecoder::CpuTile,
+        },
+        100,
+    );
+    // A clear lands while the marker is holding old-window state. The next
+    // write sees the new generation, drops the old start, and its own mark
+    // survives in the new window.
+    epoch.store(1, Ordering::Release);
+    core.apply_trace_phase(
+        TracePhase::DecodeEnd {
+            frame_seq: 1,
+            decoder: TraceDecoder::CpuTile,
+        },
+        150,
+    );
+    assert_eq!(
+        core.trace_marks().stages_for(1).decode_us,
+        None,
+        "an old-window start must not pair with a new-window end"
+    );
+    core.apply_trace_phase(
+        TracePhase::DecodeStart {
+            frame_seq: 2,
+            decoder: TraceDecoder::CpuTile,
+        },
+        200,
+    );
+    core.apply_trace_phase(
+        TracePhase::DecodeEnd {
+            frame_seq: 2,
+            decoder: TraceDecoder::CpuTile,
+        },
+        260,
+    );
+    assert_eq!(core.trace_marks().stages_for(2).decode_us, Some(60));
+    assert_eq!(core.trace_marks().len(), 1, "old-window mark cleared");
+}

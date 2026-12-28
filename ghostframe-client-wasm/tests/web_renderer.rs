@@ -29,9 +29,11 @@ async fn new_renderer(cdf53: &str) -> WebRenderer {
     let canvas: web_sys::HtmlCanvasElement =
         document.create_element("canvas").unwrap().unchecked_into();
     document.body().unwrap().append_child(&canvas).unwrap();
-    WebRenderer::create(canvas, cdf53.to_string())
+    let mut r = WebRenderer::create(canvas, cdf53.to_string())
         .await
-        .unwrap_or_else(|e| panic!("WebRenderer::create: {e:?}"))
+        .unwrap_or_else(|e| panic!("WebRenderer::create: {e:?}"));
+    r.set_trace_capture(true);
+    r
 }
 
 fn dims(w: u32, h: u32) -> Event {
@@ -126,6 +128,29 @@ async fn traced_paint_records_tile_render_and_present_phases() {
         0,
         "nothing changed on the next tick"
     );
+}
+
+#[wasm_bindgen_test]
+async fn traced_paint_attributes_every_contributing_frame_sequence() {
+    let mut r = new_renderer("auto").await;
+    r.apply(dims(64, 64)).expect("resize");
+    r.apply(solid(7, 0, 0, RED)).expect("tile 7");
+    r.apply(solid(8, 1, 0, BLUE)).expect("tile 8");
+    let mut marks = Vec::new();
+    assert_eq!(r.paint_tick_js_traced(2_000, Some(&mut marks)), 1);
+    for seq in [7, 8] {
+        for want in [
+            TracePhase::RenderStart { frame_seq: seq },
+            TracePhase::RenderEnd { frame_seq: seq },
+            TracePhase::PresentStart { frame_seq: seq },
+            TracePhase::PresentEnd { frame_seq: seq },
+        ] {
+            assert!(
+                marks.iter().any(|m| m.phase == want),
+                "frame {seq} missing {want:?}: {marks:?}"
+            );
+        }
+    }
 }
 
 #[wasm_bindgen_test]

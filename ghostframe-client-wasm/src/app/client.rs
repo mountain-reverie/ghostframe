@@ -317,7 +317,11 @@ impl App {
         self.batch.clear();
         self.note_echoes(&events);
         // The renderer's borrow ends with this statement.
-        let routed = route(events, &mut *self.renderer.borrow_mut());
+        let routed = {
+            let mut renderer = self.renderer.borrow_mut();
+            renderer.set_trace_capture(self.core.borrow().is_trace_capturing());
+            route(events, &mut *renderer)
+        };
         self.handle_routed(routed);
         // Re-published from the core, which classifies tile vs frame itself.
         let (tile, frame) = datagram_counts(&self.core.borrow());
@@ -505,7 +509,8 @@ impl App {
             .as_mut()
             .is_some_and(|d| d.on_output(generation, seq));
         if wanted {
-            if self.core.borrow().is_trace_capturing() {
+            let capturing = self.core.borrow().is_trace_capturing();
+            if capturing {
                 let at_us = now_us();
                 let mut core = self.core.borrow_mut();
                 core.apply_trace_phase(
@@ -515,10 +520,11 @@ impl App {
                     },
                     at_us,
                 );
-                core.apply_trace_phase(TracePhase::RenderStart { frame_seq: seq }, at_us);
             }
             self.echo.content_applied(seq);
-            self.renderer.borrow_mut().push_h264(frame, seq);
+            let mut renderer = self.renderer.borrow_mut();
+            renderer.set_trace_capture(capturing);
+            renderer.push_h264(frame, seq);
         } else {
             close_frame(&frame);
         }
@@ -545,7 +551,11 @@ impl App {
         self.flush_datagrams();
         let events = self.core.borrow_mut().on_timeout(now_us());
         self.note_echoes(&events);
-        let routed = route(events, &mut *self.renderer.borrow_mut());
+        let routed = {
+            let mut renderer = self.renderer.borrow_mut();
+            renderer.set_trace_capture(self.core.borrow().is_trace_capturing());
+            route(events, &mut *renderer)
+        };
         self.handle_routed(routed);
         self.drain_transmit();
 

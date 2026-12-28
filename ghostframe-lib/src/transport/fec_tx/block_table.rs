@@ -200,8 +200,8 @@ pub(crate) enum Action {
     HandOffTile {
         block_id: BlockId,
         records: Vec<SourceRecord>,
-        /// Source bundle id for each `records` entry, in the same order.
-        bundle_seqs: Vec<u32>,
+        /// Source bundle id shared by every `records` entry.
+        source_bundle_seq: u32,
     },
     /// Tell the acked-reference manager this fragment is lost.
     ContentLostH264 {
@@ -1342,12 +1342,10 @@ fn release_records(
     actions: &mut Vec<Action>,
 ) -> Outcome {
     let mut tile = Vec::new();
-    let mut tile_bundles = Vec::new();
     for &(ws, c) in records {
         match c {
             Content::Tile(_) => {
                 tile.push((ws, c));
-                tile_bundles.push(source_bundle_seq);
             }
             Content::H264Frag {
                 frame_seq,
@@ -1365,7 +1363,7 @@ fn release_records(
         actions.push(Action::HandOffTile {
             block_id,
             records: tile,
-            bundle_seqs: tile_bundles,
+            source_bundle_seq,
         });
     }
     match kind {

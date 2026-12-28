@@ -1256,6 +1256,7 @@ impl ClientNet {
     /// to this client.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_trace_epoch_sources(&mut self, client: Arc<AtomicU64>, server: Arc<AtomicU64>) {
+        self.core.set_trace_mark_epoch_source(Arc::clone(&client));
         self.client_trace_epoch = Some(client);
         self.server_trace_epoch = Some(server);
         self.sync_trace_generations();

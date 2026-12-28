@@ -720,7 +720,7 @@ pub struct BrowserlessResult {
     pub transport: ghostframe_lib::harness_api::TransportProbe,
     /// The client's own pre-FEC loss, loss-run histogram and recoveries.
     pub client_wire_loss: ghostframe_client_core::WireLossStats,
-    /// Client stage marks when `RunOptions::trace_client` was enabled.
+    /// Client stage marks at the end of the scene (empty when capture was off).
     pub client_trace_marks: ghostframe_client_core::trace::FrameTraceMarks,
     /// The client's FEC block counters (`requests`, `late_rows`, declines by cause).
     pub client_blocks: ghostframe_client_core::fec_rx::BlockStats,
@@ -2161,11 +2161,7 @@ async fn drive_session(
         rx_datagrams: client.datagram_rx_counts(),
         cdf53: client.cdf53_coverage_summary(),
         stats: stats_tap.map(|t| t.finish()).unwrap_or_default(),
-        trace_marks: if opts.trace_client {
-            client.trace_marks().clone()
-        } else {
-            Default::default()
-        },
+        trace_marks: client.trace_marks().clone(),
     };
     Ok((
         events,
@@ -2193,7 +2189,7 @@ pub struct ClientProbe {
     pub cdf53: ghostframe_client_core::cdf53_coverage::Cdf53CoverageSummary,
     /// What the stats tap saw; empty without `RunOptions::stats`.
     pub stats: crate::harness::stats_tap::StatsProbe,
-    /// Client stage marks when `RunOptions::trace_client` was enabled.
+    /// Client stage marks at the end of the scene (empty when capture was off).
     pub trace_marks: ghostframe_client_core::trace::FrameTraceMarks,
 }
 

@@ -441,10 +441,10 @@ impl IoBridge {
                 }
                 Action::HandOffTile {
                     records,
-                    bundle_seqs,
+                    source_bundle_seq,
                     ..
                 } => {
-                    for ((ws, content), source_bundle) in records.into_iter().zip(bundle_seqs) {
+                    for (ws, content) in records {
                         self.fec.block_tx.handoffs += 1;
                         let r = self.wire.reliable_emitter.request_retransmit(
                             content,
@@ -458,7 +458,7 @@ impl IoBridge {
                             {
                                 self.note_trace_retransmit(
                                     frame_seq,
-                                    Some(source_bundle),
+                                    Some(source_bundle_seq),
                                     ghostframe_protocol::trace::TRACE_RETX_HANDOFF,
                                 );
                             }

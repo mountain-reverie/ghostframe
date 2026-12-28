@@ -196,8 +196,18 @@ impl FrameClock {
         let ph = self.phase?;
         let lead = ph.refresh / LATCH_LEAD_DIVISOR;
         let first = ph.origin.checked_add(lead)?;
+        // Extrapolate the refresh grid backward from the phase point, so a
+        // report that names a presentation still in the future predicts the
+        // next real grid point after `now`, not the distant reported one.
         if now < first {
-            return Some(first);
+            let refresh_ns = ph.refresh.as_nanos();
+            if refresh_ns == 0 {
+                return None;
+            }
+            let diff = first.saturating_duration_since(now).as_nanos();
+            let back_steps = diff.saturating_sub(1) / refresh_ns;
+            let back = ph.refresh.checked_mul(u32::try_from(back_steps).ok()?)?;
+            return first.checked_sub(back);
         }
         let refresh_ns = ph.refresh.as_nanos();
         if refresh_ns == 0 {
@@ -439,6 +449,16 @@ mod tests {
             refresh: Duration::from_millis(16),
         });
         // presentations at base+40, +56, +72; latches at +32, +48, +64.
+        assert_eq!(
+            c.predicted_presentation_after(base),
+            Some(base + Duration::from_millis(8)),
+            "the grid also runs before the reported future presentation"
+        );
+        assert_eq!(
+            c.predicted_presentation_after(base + Duration::from_millis(8)),
+            Some(base + Duration::from_millis(24)),
+            "a grid point at now is skipped"
+        );
         assert_eq!(
             c.predicted_presentation_after(base + Duration::from_millis(33)),
             Some(base + Duration::from_millis(40))
