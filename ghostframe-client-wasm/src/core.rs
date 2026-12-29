@@ -45,6 +45,8 @@ pub const FEEDBACK_STREAM_OPEN: [u8; 1] = [ghostframe_protocol::stream::STREAM_K
 /// A core for the browser, with this build's version for the stats panel.
 pub fn new_client_core(config: ClientConfig, now_us: u64) -> ClientCore {
     let mut core = ClientCore::new(config, now_us);
+    #[cfg(target_arch = "wasm32")]
+    core.set_trace_clock(crate::app::client::now_us);
     core.set_client_version(crate::CLIENT_VERSION);
     core
 }

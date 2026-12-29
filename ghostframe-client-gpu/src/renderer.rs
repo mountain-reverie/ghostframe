@@ -20,9 +20,49 @@ use crate::ring::{ExportRing, PublishedFrame};
 use crate::upload_pool::{SlotRef, UploadPool};
 use crate::wgpu_ctx::WgpuContext;
 
-use ghostframe_client_core::Event;
+use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+use ghostframe_client_core::{Event, TileData};
 pub use ghostframe_render::GpuDecodeError;
-use ghostframe_render::{SlotSink, SlotTile, TileRenderer, dimensions_valid};
+use ghostframe_render::{GridStep, SlotSink, SlotTile, TileRenderer, dimensions_valid};
+
+/// Deliver one renderer trace phase to an installed hook, if any. Callers
+/// must only compute timestamps inside the hook so the off path has no clock
+/// reads or allocations.
+pub(crate) fn emit_trace_hook(hook: &mut Option<Box<dyn FnMut(TracePhase)>>, phase: TracePhase) {
+    if let Some(hook) = hook.as_mut() {
+        hook(phase);
+    }
+}
+
+/// Frames remembered between publishes, so a client that cannot publish does
+/// not grow the list. As many as the mark table they are reported into.
+const TRACE_FRAMES_MAX: usize = ghostframe_client_core::trace::FRAME_TRACE_MARKS_CAPACITY;
+
+/// What the renderer still owes the trace for a frame drawn but not published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TraceWork {
+    /// Tiles whose pixels arrive decoded; the flush draws them.
+    Tiles,
+    /// Some tiles are CDF 5/3 passes the grid decodes in a flush. `done` once
+    /// it has decoded any.
+    Grid { done: bool },
+    /// An H.264 picture: the blit already reported its decode and render.
+    Picture,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TraceFrame {
+    seq: u32,
+    work: TraceWork,
+}
+
+fn h264_trace_decoder() -> TraceDecoder {
+    if cfg!(feature = "decode-gstreamer") {
+        TraceDecoder::Gstreamer
+    } else {
+        TraceDecoder::Ffmpeg
+    }
+}
 
 /// Whether a `width x height` picture fits a device whose largest 2D texture
 /// side is `device_max`: both axes at least 1 and at most the smaller of the
@@ -187,6 +227,14 @@ pub struct Renderer {
     /// disagreement does not burst-log once per frame at 60fps. Cleared as
     /// soon as a frame's size agrees with the framebuffer again.
     h264_size_mismatch_logged: bool,
+    /// Capture-gated trace phase hook; `None` on the normal off path.
+    trace_hook: Option<Box<dyn FnMut(TracePhase)>>,
+    /// The capture window generation the installed hook belongs to.
+    trace_generation: u64,
+    /// Every frame with content the next publish shows, oldest first. One
+    /// publish often shows several, and any of them may carry the echo. Empty
+    /// without a hook.
+    trace_frames: Vec<TraceFrame>,
 }
 
 impl Drop for Renderer {
@@ -322,7 +370,54 @@ impl Renderer {
             h264_ready_notify: None,
             h264_pending: Default::default(),
             h264_size_mismatch_logged: false,
+            trace_hook: None,
+            trace_generation: 0,
+            trace_frames: Vec::new(),
         })
+    }
+
+    /// Install or remove the capture-gated trace phase hook. With no hook
+    /// installed the renderer does no trace work and reads no trace clocks.
+    /// Every call starts a new hook's view of the frame, so any frame armed
+    /// under the previous hook is forgotten.
+    pub fn set_trace_hook(&mut self, hook: Option<Box<dyn FnMut(TracePhase)>>, generation: u64) {
+        self.trace_frames.clear();
+        self.trace_generation = generation;
+        self.trace_hook = hook;
+    }
+
+    fn emit_trace(&mut self, phase: TracePhase) {
+        emit_trace_hook(&mut self.trace_hook, phase);
+    }
+
+    /// Content of `frame_seq` reached the renderer.
+    fn trace_content(&mut self, frame_seq: u32, work: TraceWork) {
+        if self.trace_hook.is_none() {
+            return;
+        }
+        if let Some(f) = self.trace_frames.iter_mut().find(|f| f.seq == frame_seq) {
+            if f.work == TraceWork::Tiles {
+                f.work = work;
+            }
+            return;
+        }
+        if self.trace_frames.len() == TRACE_FRAMES_MAX {
+            self.trace_frames.remove(0);
+        }
+        self.trace_frames.push(TraceFrame {
+            seq: frame_seq,
+            work,
+        });
+        if work != TraceWork::Picture {
+            self.emit_trace(TracePhase::RenderStart { frame_seq });
+        }
+    }
+
+    /// Report `phase` for every frame the next publish shows.
+    fn trace_all(&mut self, phase: impl Fn(u32) -> TracePhase) {
+        for f in &self.trace_frames {
+            emit_trace_hook(&mut self.trace_hook, phase(f.seq));
+        }
     }
 
     /// Mark in the export ring every tile the tile renderer dirtied since the
@@ -352,6 +447,12 @@ impl Renderer {
                 reset_decoder,
                 ..
             } => {
+                if self.trace_hook.is_some() {
+                    self.emit_trace(TracePhase::DecodeStart {
+                        frame_seq,
+                        decoder: h264_trace_decoder(),
+                    });
+                }
                 self.decode_h264(ctx, frame_seq, is_keyframe, reset_decoder, &payload)?;
             }
             Event::FrameDimensions { width, height } => {
@@ -363,7 +464,37 @@ impl Renderer {
             | Event::PaletteUpdated { .. }
             | Event::InputEcho(_)
             | Event::Evicted { .. }) => {
+                let mut cpu_cdf53 = None;
+                if let Event::TileReady { frame_seq, .. } | Event::TilePayload { frame_seq, .. } =
+                    &ev
+                {
+                    let frame_seq = *frame_seq;
+                    let cdf53 = matches!(
+                        &ev,
+                        Event::TilePayload {
+                            data: TileData::Cdf53 { .. } | TileData::Cdf53Wire { .. },
+                            ..
+                        }
+                    );
+                    let on_grid = self.tiles.cdf53_gpu_enabled();
+                    let work = if cdf53 && on_grid {
+                        TraceWork::Grid { done: false }
+                    } else {
+                        TraceWork::Tiles
+                    };
+                    self.trace_content(frame_seq, work);
+                    // A frame too large for the grid: these passes are
+                    // reconstructed right here, on the CPU.
+                    cpu_cdf53 = (cdf53 && !on_grid).then_some(frame_seq);
+                }
+                let decoder = TraceDecoder::CpuTile;
+                if let Some(frame_seq) = cpu_cdf53 {
+                    self.emit_trace(TracePhase::DecodeStart { frame_seq, decoder });
+                }
                 self.tiles.apply_event(&ctx.device, &ctx.queue, ev)?;
+                if let Some(frame_seq) = cpu_cdf53 {
+                    self.emit_trace(TracePhase::DecodeEnd { frame_seq, decoder });
+                }
                 self.sync_dirty();
             }
         }
@@ -498,6 +629,7 @@ impl Renderer {
             pool.is_current(slot),
             "slot {slot:?} arrived after its slab was recycled"
         );
+        self.trace_content(frame_seq, TraceWork::Tiles);
         self.tiles.apply_slot_tile(
             frame_seq,
             tile_x,
@@ -580,18 +712,53 @@ impl Renderer {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("ghostframe-flush"),
             });
-        let mut recorded =
-            self.tiles
-                .record(&ctx.device, &ctx.queue, &mut encoder, &mut self.slots);
+        let (hook, frames) = (&mut self.trace_hook, &mut self.trace_frames);
+        let mut recorded = self.tiles.record_observed(
+            &ctx.device,
+            &ctx.queue,
+            &mut encoder,
+            &mut self.slots,
+            &mut |step, lists| {
+                let decoder = TraceDecoder::GpuTile;
+                for f in frames.iter_mut() {
+                    let TraceWork::Grid { done } = &mut f.work else {
+                        continue;
+                    };
+                    let frame_seq = f.seq;
+                    if !lists(frame_seq) {
+                        continue;
+                    }
+                    *done = step == GridStep::End;
+                    let phase = match step {
+                        GridStep::Begin => TracePhase::DecodeStart { frame_seq, decoder },
+                        GridStep::End => TracePhase::DecodeEnd { frame_seq, decoder },
+                    };
+                    emit_trace_hook(hook, phase);
+                }
+            },
+        );
         // The CDF 5/3 tiles the grid listed are dirty now, before the plan.
         self.sync_dirty();
-
         let plan = if publish {
             self.ring.plan_publish(self.tiles.fb())
         } else {
             None
         };
+        for f in &self.trace_frames {
+            // A frame still waiting for the grid is not rendered yet, unless
+            // this flush shows it without those tiles.
+            let rendered = match f.work {
+                TraceWork::Tiles | TraceWork::Grid { done: true } => true,
+                TraceWork::Grid { done: false } => plan.is_some(),
+                TraceWork::Picture => false,
+            };
+            if rendered {
+                let phase = TracePhase::RenderEnd { frame_seq: f.seq };
+                emit_trace_hook(&mut self.trace_hook, phase);
+            }
+        }
         if let Some(plan) = &plan {
+            self.trace_all(|frame_seq| TracePhase::PresentStart { frame_seq });
             recorded |=
                 self.ring
                     .encode_blit(&ctx.device, &ctx.queue, &mut encoder, self.tiles.fb(), plan);
@@ -620,16 +787,32 @@ impl Renderer {
         self.tiles.finish_flush(&ctx.device, &ctx.queue)?;
         self.flushes = self.flushes.saturating_add(1);
         self.maybe_dump_framebuffer(ctx);
-        plan.map(|plan| self.ring.finish_publish(ctx, plan, recorded))
-            .transpose()
+        let published = plan
+            .map(|plan| self.ring.finish_publish(ctx, plan, recorded))
+            .transpose();
+        self.trace_published(&published);
+        published
     }
 
     /// Seal a generation and hand out an export buffer, if one is free. `Err`
     /// when the device could not be waited on (it was lost); nothing is
     /// published then.
     pub fn publish(&mut self, ctx: &WgpuContext) -> Result<Option<PublishedFrame>, GpuError> {
-        self.ring.publish(ctx, self.tiles.fb())
+        self.trace_all(|frame_seq| TracePhase::PresentStart { frame_seq });
+        let result = self.ring.publish(ctx, self.tiles.fb());
+        self.trace_published(&result);
+        result
     }
+
+    /// After a publish attempt: if it handed a buffer out, its frames are
+    /// shown and owe the trace nothing more.
+    fn trace_published(&mut self, result: &Result<Option<PublishedFrame>, GpuError>) {
+        if matches!(result, Ok(Some(_))) {
+            self.trace_all(|frame_seq| TracePhase::PresentEnd { frame_seq });
+            self.trace_frames.clear();
+        }
+    }
+
     /// Write the framebuffer to binary PPM files when
     /// `GHOSTFRAME_CLIENT_DUMP_FRAME` names a path prefix.
     ///
@@ -890,9 +1073,17 @@ impl Renderer {
         // Answer by picture, not by call: a decoder with output delay (the
         // GStreamer backend returns a picture on the call after its access
         // unit) still decoded every frame, just later.
-        self.h264_results.extend(self.h264_pending.fed(frame_seq));
-        for f in &frames {
-            let answers = self.h264_pending.output(f.pts());
+        self.h264_results
+            .extend(self.h264_pending.fed(frame_seq, self.trace_generation));
+        let frame_count = frames.len();
+        let generations = self.trace_hook.is_some().then(|| {
+            frames
+                .iter()
+                .map(|frame| self.h264_pending.generation_of(frame.pts()))
+                .collect::<Vec<_>>()
+        });
+        for frame in &frames {
+            let answers = self.h264_pending.output(frame.pts());
             self.h264_results.extend(answers);
         }
         let pending = self.h264_pending.len();
@@ -919,11 +1110,11 @@ impl Renderer {
             frame_seq,
             is_keyframe,
             decode_us,
-            frame_count = frames.len(),
+            frame_count,
             "decode_h264: decoder.decode stall"
         );
 
-        self.blit_h264_frames(ctx, frame_seq, frames);
+        self.blit_h264_frames(ctx, frame_seq, frames, generations);
         Ok(())
     }
 
@@ -964,15 +1155,23 @@ impl Renderer {
         self.h264_picture_drawn(seq);
         true
     }
-    /// Blit `frames` and mark the ring dirty if any landed.
+    /// Blit `frames` and mark the ring dirty if any landed. Each picture's
+    /// trace phases use its own pts and are rejected when it was submitted in
+    /// an earlier capture window.
     fn blit_h264_frames(
         &mut self,
         ctx: &WgpuContext,
         frame_seq: u32,
         frames: Vec<ghostframe_client_h264::decoder::HwFrame>,
+        generations: Option<Vec<Option<u64>>>,
     ) -> bool {
         let mut any_blitted = false;
-        for frame in frames {
+        for (generation_index, frame) in frames.into_iter().enumerate() {
+            let generation = generations
+                .as_ref()
+                .and_then(|generations| generations.get(generation_index))
+                .copied()
+                .flatten();
             let seq = h264_picture_seq(&frame);
             if seq.is_some_and(|s| self.tiles.h264_stale(s)) {
                 // Older than a paint already on screen (a tile of a later
@@ -985,7 +1184,13 @@ impl Renderer {
                 );
                 continue;
             }
-            if self.blit_h264_frame(ctx, seq.unwrap_or(frame_seq), &frame) {
+            let draw_seq = seq.unwrap_or(frame_seq);
+            let trace_this = self.trace_hook.is_some() && generation == Some(self.trace_generation);
+            let drawn = self.blit_h264_frame(ctx, draw_seq, &frame, trace_this.then_some(draw_seq));
+            if trace_this && drawn {
+                self.trace_content(draw_seq, TraceWork::Picture);
+            }
+            if drawn {
                 any_blitted = true;
                 if let Some(s) = seq {
                     self.h264_picture_drawn(s);
@@ -1058,8 +1263,15 @@ impl Renderer {
         }
         // A picture that came out after the call that fed it: this is where
         // its frame ack is owed.
-        for f in &frames {
-            let answers = self.h264_pending.output(f.pts());
+        let frame_count = frames.len();
+        let generations = self.trace_hook.is_some().then(|| {
+            frames
+                .iter()
+                .map(|frame| self.h264_pending.generation_of(frame.pts()))
+                .collect::<Vec<_>>()
+        });
+        for frame in &frames {
+            let answers = self.h264_pending.output(frame.pts());
             self.h264_results.extend(answers);
         }
         // Same ordering rule as `decode_h264`: batched tile work for the
@@ -1071,12 +1283,9 @@ impl Renderer {
             ));
         }
         let frame_seq = self.h264_last_frame_seq.unwrap_or(0);
-        tracing::debug!(
-            frame_seq,
-            frame_count = frames.len(),
-            "poll_h264: late frames ready"
-        );
-        Ok(self.blit_h264_frames(ctx, frame_seq, frames))
+        tracing::debug!(frame_seq, frame_count, "poll_h264: late frames ready");
+        let drew = self.blit_h264_frames(ctx, frame_seq, frames, generations);
+        Ok(drew)
     }
 
     /// What the decoder did with each access unit since the last call, in
@@ -1101,12 +1310,12 @@ impl Renderer {
                 // frame ack is owed (the session is ending), so only the
                 // ordering against what is on screen is kept.
                 let mut any_blitted = false;
-                for frame in &frames {
-                    let seq = h264_picture_seq(frame);
+                for frame in frames {
+                    let seq = h264_picture_seq(&frame);
                     if seq.is_some_and(|s| self.tiles.h264_stale(s)) {
                         continue;
                     }
-                    if self.blit_h264_frame(ctx, seq.unwrap_or(frame_seq), frame) {
+                    if self.blit_h264_frame(ctx, seq.unwrap_or(frame_seq), &frame, None) {
                         any_blitted = true;
                         if let Some(s) = seq {
                             self.h264_picture_drawn(s);
@@ -1175,6 +1384,7 @@ impl Renderer {
         ctx: &WgpuContext,
         frame_seq: u32,
         frame: &ghostframe_client_h264::decoder::HwFrame,
+        trace_seq: Option<u32>,
     ) -> bool {
         // A decoded size that disagrees with the framebuffer means the tile
         // stream's FrameDimensions and the H.264 SPS disagree. Blitting
@@ -1231,6 +1441,19 @@ impl Renderer {
         )]
         let map_us = map_start.elapsed().as_micros() as u64;
         tracing::debug!(frame_seq, map_us, "blit_h264_frame: map_dmabuf stall");
+        if let Some(seq) = trace_seq {
+            emit_trace_hook(
+                &mut self.trace_hook,
+                TracePhase::DecodeEnd {
+                    frame_seq: seq,
+                    decoder: h264_trace_decoder(),
+                },
+            );
+            emit_trace_hook(
+                &mut self.trace_hook,
+                TracePhase::RenderStart { frame_seq: seq },
+            );
+        }
         let imported = match &mapped {
             Ok(m) => crate::import::import_nv12(ctx, m.planes()).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
@@ -1269,6 +1492,12 @@ impl Renderer {
                 }
                 let Some((luma, chroma)) = frame.download_nv12() else {
                     tracing::warn!(frame_seq, "H.264 CPU download failed");
+                    if let Some(seq) = trace_seq {
+                        emit_trace_hook(
+                            &mut self.trace_hook,
+                            TracePhase::RenderEnd { frame_seq: seq },
+                        );
+                    }
                     return false;
                 };
                 let (luma_tex, chroma_tex) =
@@ -1308,6 +1537,12 @@ impl Renderer {
         // `mapped` drops here, at the end of this function -- after both
         // draw calls above, not before either of them. See this function's
         // doc for why that matters and what it does not guarantee.
+        if let Some(seq) = trace_seq {
+            emit_trace_hook(
+                &mut self.trace_hook,
+                TracePhase::RenderEnd { frame_seq: seq },
+            );
+        }
         true
     }
 }
@@ -1412,5 +1647,207 @@ mod tests {
         assert!(!frame_fits(2560, 1440, 2048));
         assert!(frame_fits(2560, 1440, 4096));
         assert!(frame_fits(3840, 2160, 4096));
+    }
+
+    #[test]
+    fn set_trace_hook_forgets_the_armed_frame_on_replace_and_remove() {
+        use super::Renderer;
+        use ghostframe_client_core::{Event, TileData};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let Ok(ctx) = crate::wgpu_ctx::WgpuContext::new() else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let mut r = Renderer::new(&ctx, 64, 64, 3, &[], false, false).expect("renderer");
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&calls);
+        r.set_trace_hook(
+            Some(Box::new(move |phase| sink.borrow_mut().push(phase))),
+            0,
+        );
+        let tile = |frame_seq| Event::TilePayload {
+            frame_seq,
+            tile_x: 0,
+            tile_y: 0,
+            generation: 0,
+            data: TileData::Solid([1, 2, 3, 255]),
+        };
+        r.apply_event(&ctx, tile(7)).expect("tile");
+        let armed = |r: &Renderer| r.trace_frames.iter().map(|f| f.seq).collect::<Vec<_>>();
+        assert_eq!(armed(&r), [7], "a tile arms the traced frame");
+        // A new capture window replaces the hook; the old frame must not be
+        // reported by the new window's flush/present.
+        r.set_trace_hook(Some(Box::new(|_| {})), 1);
+        assert!(armed(&r).is_empty(), "replacing the hook forgets frame 7");
+        r.apply_event(&ctx, tile(8)).expect("tile");
+        assert_eq!(armed(&r), [8]);
+        r.set_trace_hook(None, 2);
+        assert!(armed(&r).is_empty(), "removing the hook forgets frame 8");
+        let before = calls.borrow().len();
+        r.apply_event(&ctx, tile(9)).expect("tile");
+        assert!(armed(&r).is_empty());
+        assert_eq!(calls.borrow().len(), before, "no hook, no phases");
+    }
+
+    /// Two frames in one publish: both are timed through to the present, and
+    /// the one whose tile the CDF 5/3 grid decodes gets a decode stage.
+    #[test]
+    fn every_published_frame_is_traced_and_the_grid_decode_is_its_own_stage() {
+        use super::Renderer;
+        use ghostframe_client_core::trace::{FrameTraceMarks, TraceDecoder};
+        use ghostframe_client_core::{Event, TileData};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let Ok(ctx) = crate::wgpu_ctx::WgpuContext::new() else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let mut r = Renderer::new(&ctx, 64, 64, 3, &[], false, false).expect("renderer");
+        r.enable_cdf53_gpu(&ctx);
+        let log = Rc::new(RefCell::new((FrameTraceMarks::default(), Vec::new(), 0u64)));
+        let sink = Rc::clone(&log);
+        r.set_trace_hook(
+            Some(Box::new(move |phase| {
+                let (marks, phases, tick) = &mut *sink.borrow_mut();
+                *tick += 10;
+                marks.apply_phase(phase, *tick);
+                phases.push(phase);
+            })),
+            0,
+        );
+        let tile = |frame_seq, tile_x, data| Event::TilePayload {
+            frame_seq,
+            tile_x,
+            tile_y: 0,
+            generation: 0,
+            data,
+        };
+        let pass = TileData::Cdf53 {
+            pass_idx: 0,
+            bit_planes: vec![0x55; 384],
+            present_passes: Some(1),
+            new_generation: true,
+        };
+        r.apply_event(&ctx, tile(7, 0, pass)).expect("cdf53 pass");
+        r.apply_event(&ctx, tile(8, 1, TileData::Solid([1, 2, 3, 255])))
+            .expect("solid");
+        // The flush under an H.264 picture holds the grid back: frame 7 is
+        // neither decoded nor rendered by it.
+        r.flush_under_h264(&ctx).expect("flush");
+        assert_eq!(log.borrow().0.stages_for(7).decode_us, None);
+        assert_eq!(log.borrow().0.stages_for(7).render_us, None);
+        assert!(r.flush_and_publish(&ctx).expect("flush").is_some());
+
+        let (marks, phases, _) = &*log.borrow();
+        let (grid, solid) = (marks.stages_for(7), marks.stages_for(8));
+        assert_eq!(grid.decoder, TraceDecoder::GpuTile, "{phases:?}");
+        assert!(grid.decode_us.is_some_and(|d| d > 0), "{phases:?}");
+        assert_eq!(solid.decode_us, None, "the grid drew nothing of frame 8");
+        for s in [grid, solid] {
+            assert!(s.render_us.is_some_and(|d| d > 0), "{phases:?}");
+            assert!(s.present_us.is_some_and(|d| d > 0), "{phases:?}");
+        }
+        assert!(r.trace_frames.is_empty(), "a shown frame is finished");
+    }
+
+    /// A partial CDF 5/3 tile is held by its first flush. With no export buffer
+    /// free nothing is shown either, so the frame is not rendered yet: its
+    /// decode and render are timed by the flush that draws it. And with no grid
+    /// the renderer decodes the passes itself, on the CPU.
+    #[test]
+    fn a_held_grid_frame_is_timed_by_the_flush_that_draws_it() {
+        use super::Renderer;
+        use ghostframe_client_core::trace::{FrameTraceMarks, TraceDecoder};
+        use ghostframe_client_core::{Event, TileData};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let Ok(ctx) = crate::wgpu_ctx::WgpuContext::new() else {
+            eprintln!("SKIP: no GPU");
+            return;
+        };
+        let pass = |pass_idx: u8| Event::TilePayload {
+            frame_seq: 7,
+            tile_x: 0,
+            tile_y: 0,
+            generation: 0,
+            data: TileData::Cdf53 {
+                pass_idx,
+                bit_planes: vec![0x55; 384],
+                present_passes: (pass_idx == 0).then_some(0b111),
+                new_generation: pass_idx == 0,
+            },
+        };
+        for grid in [true, false] {
+            let mut r = Renderer::new(&ctx, 64, 64, 1, &[], false, false).expect("renderer");
+            if grid {
+                r.enable_cdf53_gpu(&ctx);
+            }
+            let shown = r.publish(&ctx).expect("publish").expect("a free buffer");
+            let log = Rc::new(RefCell::new((FrameTraceMarks::default(), 0u64)));
+            let sink = Rc::clone(&log);
+            r.set_trace_hook(
+                Some(Box::new(move |phase| {
+                    let (marks, tick) = &mut *sink.borrow_mut();
+                    *tick += 10;
+                    marks.apply_phase(phase, *tick);
+                })),
+                0,
+            );
+            let stages = || log.borrow().0.stages_for(7);
+            r.apply_event(&ctx, pass(0)).expect("pass 0");
+            r.apply_event(&ctx, pass(1)).expect("pass 1");
+            assert!(r.flush_and_publish(&ctx).expect("flush").is_none());
+            if grid {
+                assert_eq!(stages().render_us, None, "held, and nothing shown");
+            }
+            r.release(shown.frame_id);
+            assert!(r.flush_and_publish(&ctx).expect("flush").is_some());
+            let s = stages();
+            assert!(s.decode_us.is_some_and(|us| us > 0), "grid {grid}: {s:?}");
+            assert!(s.render_us.is_some_and(|us| us > 0), "grid {grid}: {s:?}");
+            let decoder = if grid {
+                TraceDecoder::GpuTile
+            } else {
+                TraceDecoder::CpuTile
+            };
+            assert_eq!(s.decoder, decoder);
+        }
+    }
+
+    #[test]
+    fn trace_hook_emits_only_when_installed() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut hook: Option<Box<dyn FnMut(TracePhase)>> = None;
+        super::emit_trace_hook(&mut hook, TracePhase::RenderStart { frame_seq: 1 });
+        assert!(calls.borrow().is_empty());
+        let sink = Rc::clone(&calls);
+        hook = Some(Box::new(move |phase| sink.borrow_mut().push(phase)));
+        super::emit_trace_hook(&mut hook, TracePhase::RenderStart { frame_seq: 1 });
+        super::emit_trace_hook(&mut hook, TracePhase::RenderEnd { frame_seq: 1 });
+        super::emit_trace_hook(
+            &mut hook,
+            TracePhase::DecodeEnd {
+                frame_seq: 1,
+                decoder: TraceDecoder::Ffmpeg,
+            },
+        );
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                TracePhase::RenderStart { frame_seq: 1 },
+                TracePhase::RenderEnd { frame_seq: 1 },
+                TracePhase::DecodeEnd {
+                    frame_seq: 1,
+                    decoder: TraceDecoder::Ffmpeg,
+                },
+            ]
+        );
     }
 }

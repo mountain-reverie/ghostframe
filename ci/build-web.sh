@@ -43,7 +43,9 @@ built="$target_dir/wasm32-unknown-unknown/web-release/ghostframe_client_wasm.was
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 wasm-bindgen --target web --no-typescript --out-dir "$work" "$built"
-wasm-opt -O "$work/ghostframe_client_wasm_bg.wasm" -o "$work/opt.wasm"
+# Repeated `--converge` size passes recover code that a single -Oz pass
+# leaves behind; the cap is unchanged.
+wasm-opt -Oz --converge "$work/ghostframe_client_wasm_bg.wasm" -o "$work/opt.wasm"
 
 # A RUSTFLAGS in the environment replaces the config's rustflags, silently
 # dropping +simd128; fail rather than ship the scalar codec.

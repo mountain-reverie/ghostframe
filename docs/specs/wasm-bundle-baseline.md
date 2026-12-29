@@ -445,3 +445,30 @@ nothing"), so 4K has no comparison.
 
 The cap in `ci/check-wasm-size.sh` goes from 1 MiB to 880 KiB (901,120
 bytes): about 7 % headroom over 841,052, as for the FEC cap of 2026-11-15.
+
+## 2026-12-25: diagnostics Phase 2 T7 client stages
+
+`e273294e` built with `ci/build-web.sh` (`wasm-opt -O`) was 901,062 bytes raw
+against the unchanged 901,120-byte (880 KiB) cap — 58 bytes of headroom. The
+T7 client stage instrumentation measured 907,934 bytes with `-O`. Consolidating
+the frame-mark setters and switching `ci/build-web.sh` from `wasm-opt -O` to
+`-Oz` gives 898,325 bytes raw, 365,200 bytes gzip (limit unchanged; the extra
+optimisation costs about 1.5 KB gzip, measured 363,677 -> 365,200 bytes). No
+cap change, no OTel crate and no protocol/epoch change. After the
+whole-branch review follow-up fixes the same build measures 898,333 bytes raw,
+365,207 bytes gzip, still under the unchanged cap. The later capture-window
+generation follow-up (dropping stale-window marks without dropping post-clear
+marks) measures 898,350 bytes raw, 365,224 bytes gzip, still under the
+unchanged cap. After cfg-gating the native-only generation state and moving
+epoch sync into the QUIC event drain, the same build measures 898,333 bytes
+raw, 365,204 bytes gzip, still under the unchanged cap. After the second
+review round (client capture-window hardening, wasm multi-frame paint
+attribution, CPU CDF decode timing and off-path allocation fixes), the same
+build measures 900,948 bytes raw, 366,001 bytes gzip, still under the
+unchanged cap. After the next review round (deferred per-frame epochs for
+latch/echo/sample attribution, wasm capture generations and bounded renderer
+trace backlog), `ci/build-web.sh` runs `wasm-opt -Oz --converge` so repeated
+size passes recover what one `-Oz` pass leaves; the same build measures
+900,167 bytes raw, 365,968 bytes gzip, still under the unchanged cap.
+Timing each frame to its last tile, instead of its first, brings it to
+900,931 bytes raw, 366,366 bytes gzip: 189 bytes under the unchanged cap.

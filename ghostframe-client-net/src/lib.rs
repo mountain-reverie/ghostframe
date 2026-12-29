@@ -30,6 +30,8 @@ pub mod tls;
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -290,6 +292,14 @@ pub struct ClientNet {
     /// re-subscribing after a return-stream reset.
     #[cfg(not(target_arch = "wasm32"))]
     trace_capture: bool,
+    /// Shared diagnostics epochs for client marks and server trace records
+    /// (native only). Each mark/record operation advances the core's
+    /// generation from these before recording, so a lazy clear never drops
+    /// entries recorded after the clear.
+    #[cfg(not(target_arch = "wasm32"))]
+    client_trace_epoch: Option<Arc<AtomicU64>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    server_trace_epoch: Option<Arc<AtomicU64>>,
     /// `PollOutput::RepairStatus` bytes waiting for `repair_status_stream`.
     pending_repair_status_out: VecDeque<Vec<u8>>,
     /// Chunks refused because `pending_repair_status_out` was full.
@@ -433,6 +443,10 @@ impl ClientNet {
             stats_subscribed: false,
             #[cfg(not(target_arch = "wasm32"))]
             trace_capture: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            client_trace_epoch: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            server_trace_epoch: None,
             pending_repair_status_out: VecDeque::new(),
             repair_status_dropped: 0,
             repair_status_overflow_warned: false,
@@ -603,6 +617,11 @@ impl ClientNet {
     /// side effect (ACKs, NACKs, ...) is flushed out as WebTransport
     /// datagrams too — see `flush_core_outbox`.
     fn drain_connection_events(&mut self, now_us: u64) {
+        // Every core mutation from QUIC events passes through here; align
+        // its trace generations before any datagram/stream event can record
+        // a mark in an old capture window. Off when capture is off.
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_trace_generations();
         // Computed before borrowing the endpoint's connection: `conn` keeps
         // that borrow for the rest of the drain, so methods taking `&self`
         // cannot be called while writing the return stream.
@@ -1228,7 +1247,36 @@ impl ClientNet {
     pub fn set_trace_capture(&mut self, on: bool, now_us: u64) {
         self.trace_capture = on;
         self.core.set_trace_capture(on);
+        self.sync_trace_generations();
         self.drain_connection_events(now_us);
+    }
+
+    /// Point the core's trace generations at the shared diagnostics epochs.
+    /// Called once when a native session's shared diagnostics state is wired
+    /// to this client.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_trace_epoch_sources(&mut self, client: Arc<AtomicU64>, server: Arc<AtomicU64>) {
+        self.core.set_trace_mark_epoch_source(Arc::clone(&client));
+        self.client_trace_epoch = Some(client);
+        self.server_trace_epoch = Some(server);
+        self.sync_trace_generations();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_trace_generations(&mut self) {
+        if !self.core.is_trace_capturing() {
+            return;
+        }
+        let (Some(client), Some(server)) = (
+            self.client_trace_epoch.as_ref(),
+            self.server_trace_epoch.as_ref(),
+        ) else {
+            return;
+        };
+        let client = client.load(Ordering::Acquire);
+        let server = server.load(Ordering::Acquire);
+        self.core.set_trace_mark_generation(client);
+        self.core.set_server_trace_generation(server);
     }
 
     /// Server trace entries received for this session, oldest first (native
@@ -1238,19 +1286,35 @@ impl ClientNet {
         self.core.server_trace_records()
     }
 
-    /// Drop the core's authoritative trace rings without changing its
-    /// capture flag. Called when the shared diagnostics rings are cleared or
-    /// a new capture window starts.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn reset_trace_rings(&mut self) {
-        self.core.clear_trace_samples();
-        self.core.clear_server_trace_records();
+    /// Client stage marks recorded by the core (native only; bounded by the
+    /// core's per-frame mark table).
+    pub fn trace_marks(&self) -> &ghostframe_client_core::trace::FrameTraceMarks {
+        self.core.trace_marks()
     }
 
-    /// Drop only the core's server trace records without changing capture.
+    /// Apply one platform/renderer stage mark to the core when capture is on.
+    pub fn apply_trace_phase(
+        &mut self,
+        phase: ghostframe_client_core::trace::TracePhase,
+        at_us: u64,
+    ) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.core.is_trace_capturing() {
+            self.sync_trace_generations();
+        }
+        self.core.apply_trace_phase(phase, at_us);
+    }
+
+    /// Align the core's client mark table with a shared capture epoch.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn clear_server_trace_records(&mut self) {
-        self.core.clear_server_trace_records();
+    pub fn set_trace_mark_generation(&mut self, generation: u64) {
+        self.core.set_trace_mark_generation(generation);
+    }
+
+    /// Align the core's server trace ring with a shared capture epoch.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_server_trace_generation(&mut self, generation: u64) {
+        self.core.set_server_trace_generation(generation);
     }
 
     /// Feed bytes read from the feedback stream's return half into the
@@ -1258,6 +1322,9 @@ impl ClientNet {
     /// only: the wasm app calls the core parser directly.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn handle_server_stream(&mut self, bytes: &[u8], now_us: u64) {
+        if self.core.is_trace_capturing() {
+            self.sync_trace_generations();
+        }
         self.core.handle_server_stream(bytes, now_us);
     }
 

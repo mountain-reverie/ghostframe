@@ -7,8 +7,8 @@
 //! server-side record and the client-anchored span layout.
 
 pub use ghostframe_client_core::trace::{
-    FixedRing, SERVER_TRACE_RING_CAPACITY, TRACE_RING_CAPACITY, TraceRing, TraceSample,
-    span_id_for, trace_id_for,
+    ClientStages, FixedRing, SERVER_TRACE_RING_CAPACITY, TRACE_RING_CAPACITY, TraceCodec,
+    TraceDecoder, TraceRing, TraceSample, span_id_for, trace_id_for,
 };
 pub use ghostframe_protocol::trace::{
     ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
@@ -32,6 +32,7 @@ const STAGE_CLIENT_RECEIVE: u8 = 10;
 const STAGE_CLIENT_DECODE: u8 = 11;
 const STAGE_CLIENT_RENDER: u8 = 12;
 const STAGE_CLIENT_PRESENT: u8 = 13;
+const STAGE_CLIENT_DECODE_QUEUE: u8 = 14;
 
 fn int_attr(key: &str, value: i64) -> KeyValue {
     KeyValue {
@@ -257,8 +258,6 @@ pub fn client_anchored_spans_with_salt(
         STAGE_CLIENT_SEND,
         STAGE_CLIENT_RECEIVE,
         STAGE_CLIENT_DECODE,
-        STAGE_CLIENT_RENDER,
-        STAGE_CLIENT_PRESENT,
     );
 
     let record = server.map(|entry| &entry.record);
@@ -348,15 +347,138 @@ pub fn client_anchored_spans_with_salt(
         );
     }
 
-    let gap_us = ((root_end.saturating_sub(cursor)) / 1_000).min(u64::from(u32::MAX)) as u32;
-    push(
-        &mut spans,
-        &mut cursor,
-        "transport.gap",
-        STAGE_TRANSPORT_GAP,
-        gap_us,
-        vec![stage_attr("transport.gap")],
-    );
+    // Build the measured client stages in timeline order. They are laid out
+    // backwards from the root end so later stages keep their measured length
+    // when the echo window is shorter than their sum; the earliest stages are
+    // clipped (and the root flagged) in that case.
+    let client_specs: Vec<(&'static str, u8, &'static str, Option<u32>)> = vec![
+        (
+            "client.transport.receive",
+            STAGE_CLIENT_RECEIVE,
+            "receive",
+            sample.client.receive_us,
+        ),
+        (
+            "client.decode.queue",
+            STAGE_CLIENT_DECODE_QUEUE,
+            "decode_queue",
+            sample.client.decode_queue_us,
+        ),
+        (
+            "client.decode",
+            STAGE_CLIENT_DECODE,
+            "decode",
+            sample.client.decode_us,
+        ),
+        (
+            "client.render",
+            STAGE_CLIENT_RENDER,
+            "render",
+            sample.client.render_us,
+        ),
+        (
+            "client.present",
+            STAGE_CLIENT_PRESENT,
+            "present",
+            sample.client.present_us,
+        ),
+    ];
+    let requested_client_ns: u64 = client_specs
+        .iter()
+        .filter_map(|(_, _, _, duration)| *duration)
+        .map(|duration| u64::from(duration).saturating_mul(1_000))
+        .sum();
+    let has_client_stage = client_specs
+        .iter()
+        .any(|(_, _, _, duration)| duration.is_some_and(|d| d > 0));
+    let mut clipped = false;
+    let mut placed: Vec<(&'static str, u8, &'static str, u64, u64)> = Vec::new();
+    if has_client_stage {
+        let floor = cursor;
+        let mut tail_end = root_end;
+        if requested_client_ns > root_end.saturating_sub(floor) {
+            clipped = true;
+        }
+        for (name, stage, attr, duration) in client_specs.iter().rev() {
+            let Some(duration) = duration.filter(|d| *d > 0) else {
+                continue;
+            };
+            let want = u64::from(duration).saturating_mul(1_000);
+            let space = tail_end.saturating_sub(floor);
+            let take = want.min(space);
+            if take < want {
+                clipped = true;
+            }
+            if take > 0 {
+                let start = tail_end.saturating_sub(take);
+                placed.push((name, *stage, *attr, start, tail_end));
+                tail_end = start;
+            }
+        }
+        placed.reverse();
+    }
+
+    if has_client_stage {
+        let first_start = placed
+            .first()
+            .map_or(root_end, |(_, _, _, start, _)| *start);
+        let gap_ns = first_start.saturating_sub(cursor);
+        let gap_span_us = (gap_ns / 1_000).min(u64::from(u32::MAX)) as u32;
+        if gap_span_us > 0 {
+            push(
+                &mut spans,
+                &mut cursor,
+                "transport.gap",
+                STAGE_TRANSPORT_GAP,
+                gap_span_us,
+                vec![stage_attr("transport.gap")],
+            );
+        }
+        for (name, stage, stage_label, start, end) in placed {
+            let mut attrs = vec![stage_attr(stage_label)];
+            if sample.client.codec != TraceCodec::Unknown {
+                attrs.push(str_attr("ghostframe.codec", sample.client.codec.as_str()));
+            }
+            if matches!(name, "client.decode.queue" | "client.decode")
+                && sample.client.decoder != TraceDecoder::Unknown
+            {
+                attrs.push(str_attr(
+                    "ghostframe.decoder",
+                    sample.client.decoder.as_str(),
+                ));
+            }
+            if name == "client.present"
+                && let Some(latch_us) = sample.client.present_latch_us
+            {
+                attrs.push(int_attr("ghostframe.present_latch_us", i64::from(latch_us)));
+            }
+            spans.push(SpanRecord {
+                trace_id,
+                span_id: span_id_for(trace_id, stage),
+                parent_span_id: Some(root_id),
+                name: name.to_string(),
+                start_unix_nano: start,
+                end_unix_nano: end,
+                attributes: attrs,
+                events: Vec::new(),
+            });
+        }
+    } else {
+        let gap_us = ((root_end.saturating_sub(cursor)) / 1_000).min(u64::from(u32::MAX)) as u32;
+        push(
+            &mut spans,
+            &mut cursor,
+            "transport.gap",
+            STAGE_TRANSPORT_GAP,
+            gap_us,
+            vec![stage_attr("transport.gap")],
+        );
+    }
+
+    if clipped && let Some(root) = spans.first_mut() {
+        root.attributes
+            .push(bool_attr("ghostframe.timing_clipped", true));
+    }
 
     if let Some(entry) = server {
         attach_server_events(
@@ -439,6 +561,7 @@ mod tests {
             stages: [100, 200],
             captured_at_us: 1_000,
             presented_at_us: 2_000,
+            client: Default::default(),
         }
     }
 
@@ -668,6 +791,7 @@ mod tests {
             stages: [300, 200],
             captured_at_us: 1_000,
             presented_at_us: 2_000,
+            client: Default::default(),
         }
     }
 
@@ -884,6 +1008,7 @@ mod tests {
             stages: [300, 200],
             captured_at_us: 1_000,
             presented_at_us: 2_000,
+            client: Default::default(),
         };
         let entry = ServerTraceEntry {
             record: ServerTraceRecord {
@@ -1071,6 +1196,10 @@ mod tests {
                             | "ghostframe.frame_seq"
                             | "ghostframe.input_echo"
                             | "ghostframe.stage"
+                            | "ghostframe.codec"
+                            | "ghostframe.decoder"
+                            | "ghostframe.present_latch_us"
+                            | "ghostframe.timing_clipped"
                     ),
                     "unexpected trace attribute {}",
                     attr.key
@@ -1126,5 +1255,111 @@ mod tests {
         let salt = bundle_salt().expect("urandom available");
         assert_eq!(salt.len(), 16);
         assert_ne!(salt, [0u8; 16]);
+    }
+
+    fn staged_sample() -> TraceSample {
+        let mut s = sample();
+        s.client = ClientStages {
+            receive_us: Some(120),
+            decode_queue_us: Some(30),
+            decode_us: Some(140),
+            render_us: Some(80),
+            present_us: Some(45),
+            present_latch_us: Some(6),
+            codec: TraceCodec::H264,
+            decoder: TraceDecoder::WebCodecs,
+        };
+        s
+    }
+
+    #[test]
+    fn client_stages_fill_the_tail_and_leave_legacy_gap() {
+        let anchor = 5_000_000;
+        let spans = client_anchored_spans(&sample(), None, anchor);
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                ROOT_NAME,
+                "server.capture.wait",
+                "server.frame.capture",
+                "transport.gap"
+            ]
+        );
+
+        let spans = client_anchored_spans(&staged_sample(), None, anchor);
+        let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                ROOT_NAME,
+                "server.capture.wait",
+                "server.frame.capture",
+                "transport.gap",
+                "client.transport.receive",
+                "client.decode.queue",
+                "client.decode",
+                "client.render",
+                "client.present",
+            ]
+        );
+        let client_sum: u64 = spans
+            .iter()
+            .filter(|s| s.name.starts_with("client."))
+            .map(|s| (s.end_unix_nano - s.start_unix_nano) / 1_000)
+            .sum();
+        assert_eq!(client_sum, 120 + 30 + 140 + 80 + 45);
+        let present = spans.iter().find(|s| s.name == "client.present").unwrap();
+        assert_eq!(present.end_unix_nano, spans[0].end_unix_nano);
+        assert!(
+            present.attributes.iter().any(|a| {
+                a.key == "ghostframe.present_latch_us" && a.value == AttrValue::Int(6)
+            })
+        );
+        let decode = spans.iter().find(|s| s.name == "client.decode").unwrap();
+        assert!(decode.attributes.iter().any(|a| {
+            a.key == "ghostframe.decoder" && a.value == AttrValue::String("webcodecs".into())
+        }));
+        assert!(decode.attributes.iter().all(|a| matches!(
+            a.key.as_str(),
+            "ghostframe.stage" | "ghostframe.codec" | "ghostframe.decoder"
+        )));
+    }
+
+    #[test]
+    fn overlong_client_stages_clamp_with_flag_without_changing_echo() {
+        let mut s = sample();
+        s.total_us = 100;
+        s.server_us = 20;
+        s.stages = [10, 10];
+        s.client = ClientStages {
+            receive_us: Some(200),
+            decode_queue_us: None,
+            decode_us: Some(150),
+            render_us: None,
+            present_us: Some(100),
+            present_latch_us: None,
+            codec: TraceCodec::Tile,
+            decoder: TraceDecoder::CpuTile,
+        };
+        let spans = client_anchored_spans(&s, None, 7_000);
+        let root = &spans[0];
+        assert_eq!(root.end_unix_nano - root.start_unix_nano, 100_000);
+        assert!(
+            root.attributes
+                .iter()
+                .any(|a| a.key == "ghostframe.timing_clipped")
+        );
+        let children_sum: u64 = spans[1..]
+            .iter()
+            .map(|s| (s.end_unix_nano - s.start_unix_nano) / 1_000)
+            .sum();
+        assert_eq!(children_sum, 100);
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.start_unix_nano >= root.start_unix_nano
+                    && s.end_unix_nano <= root.end_unix_nano)
+        );
     }
 }

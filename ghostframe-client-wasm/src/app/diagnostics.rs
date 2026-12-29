@@ -15,8 +15,9 @@ use std::rc::Rc;
 
 use ghostframe_client_core::ClientCore;
 use ghostframe_client_core::echo::InputLatency;
-#[cfg(not(target_arch = "wasm32"))]
 use ghostframe_client_core::trace::TraceSample;
+#[cfg(not(target_arch = "wasm32"))]
+use ghostframe_client_core::trace::{ClientStages, TraceCodec, TraceDecoder};
 
 use crate::app::session::Drained;
 
@@ -25,6 +26,41 @@ pub const SOURCE: &str = "ghostframe-browser";
 pub const CLIENT_VERSION: &str = env!("GHOSTFRAME_CLIENT_VERSION");
 pub const MAX_RECENT_ERRORS: usize = 32;
 pub const MAX_DETAIL_ENTRIES: usize = 64;
+/// Optional client-stage fields packed after each trace sample's nine
+/// existing values in the wasm snapshot: six durations (-1 when absent) plus
+/// codec and decoder numeric codes.
+#[cfg_attr(
+    not(any(target_arch = "wasm32", test)),
+    allow(
+        dead_code,
+        reason = "the packed snapshot layout is used by the wasm build and the host tests"
+    )
+)]
+pub(crate) const PACKED_TRACE_FIELDS: usize = 8;
+
+#[cfg_attr(
+    not(any(target_arch = "wasm32", test)),
+    allow(
+        dead_code,
+        reason = "the packed snapshot layout is used by the wasm build and the host tests"
+    )
+)]
+pub(crate) fn packed_trace_values(sample: &TraceSample) -> [f64; PACKED_TRACE_FIELDS] {
+    let duration = |value: Option<u32>| match value {
+        Some(value) => f64::from(value),
+        None => -1.0,
+    };
+    [
+        duration(sample.client.receive_us),
+        duration(sample.client.decode_queue_us),
+        duration(sample.client.decode_us),
+        duration(sample.client.render_us),
+        duration(sample.client.present_us),
+        duration(sample.client.present_latch_us),
+        f64::from(sample.client.codec as u8),
+        f64::from(sample.client.decoder as u8),
+    ]
+}
 const DEFAULT_CAPTURE_TTL_MS: u64 = 60_000;
 pub const MAX_CAPTURE_TTL_MS: u64 = 600_000;
 const _: () = assert!(DEFAULT_CAPTURE_TTL_MS <= MAX_CAPTURE_TTL_MS);
@@ -62,6 +98,33 @@ impl State {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn client_stage_json(client: &ClientStages) -> String {
+        let mut out = String::new();
+        for (key, value) in [
+            ("client_receive_us", client.receive_us),
+            ("client_decode_queue_us", client.decode_queue_us),
+            ("client_decode_us", client.decode_us),
+            ("client_render_us", client.render_us),
+            ("client_present_us", client.present_us),
+            ("client_present_latch_us", client.present_latch_us),
+        ] {
+            if let Some(value) = value {
+                out.push_str(&format!(",\"{key}\":{value}"));
+            }
+        }
+        if client.codec != TraceCodec::Unknown {
+            out.push_str(&format!(",\"client_codec\":\"{}\"", client.codec.as_str()));
+        }
+        if client.decoder != TraceDecoder::Unknown {
+            out.push_str(&format!(
+                ",\"client_decoder\":\"{}\"",
+                client.decoder.as_str()
+            ));
+        }
+        out
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn snapshot_json(&self, now_ms: u64, traces: &[TraceSample], active: bool) -> String {
         let latency = match self.latest_latency {
             Some((total, server)) => {
@@ -85,7 +148,7 @@ impl State {
                 trace_json.push(',');
             }
             trace_json.push_str(&format!(
-                "{{\"frame_seq\":{},\"input_echo\":{},\"echo_source\":{},\"total_us\":{},\"server_us\":{},\"stages\":[{},{}],\"captured_at_us\":{},\"presented_at_us\":{}}}",
+                "{{\"frame_seq\":{},\"input_echo\":{},\"echo_source\":{},\"total_us\":{},\"server_us\":{},\"stages\":[{},{}],\"captured_at_us\":{},\"presented_at_us\":{}{}}}",
                 sample.frame_seq,
                 sample.input_echo,
                 sample.echo_source,
@@ -95,6 +158,7 @@ impl State {
                 sample.stages[1],
                 sample.captured_at_us,
                 sample.presented_at_us,
+                Self::client_stage_json(&sample.client),
             ));
         }
         format!(
@@ -297,11 +361,11 @@ fn snapshot_json_at(now_ms: u64) -> String {
     let active = expire(now_ms);
     use wasm_bindgen::JsValue as V;
     const JS: &str = concat!(
-        r#"for(var t=[],i=10;i<v.length;i+=9)t.push({frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]});return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
+        r#"for(var t=[],i=10;i<v.length;i+=17){var o={frame_seq:v[i],input_echo:v[i+1],echo_source:v[i+2],total_us:v[i+3],server_us:v[i+4],stages:[v[i+5],v[i+6]],captured_at_us:v[i+7],presented_at_us:v[i+8]},n=["receive_us","decode_queue_us","decode_us","render_us","present_us","present_latch_us"];for(var k=0;k<6;k++)if(v[i+9+k]>=0)o["client_"+n[k]]=v[i+9+k];var c=Math.round(v[i+15]),d=Math.round(v[i+16]);if(c>0)o.client_codec=["unknown","tile","h264"][c]||"unknown";if(d>0)o.client_decoder=["unknown","cpu_tile","gpu_tile","webcodecs","ffmpeg","gstreamer"][d]||"unknown";t.push(o)}return JSON.stringify({schema_version:1,source:"ghostframe-browser",client_version:""#,
         env!("GHOSTFRAME_CLIENT_VERSION"),
         r#"",captured_at_ms:v[0],capture:{mode:v[1]&2?'capture':'off',detail_entries:v[1]>>2},stats_line:{drained:[v[2],v[3],v[4],v[5]],latest_latency:v[6]<0?null:{total_us:v[6],server_us:v[7]}},core_stats:{samples_accepted:v[8],samples_rejected:v[9]},capabilities:{supports_h264:!!(v[1]&1)},recent_errors:e?e.split('\n').map(s=>({message:s.replace(/https?:\/\/\S+|(?<!\w)\/\S+|(tskey-|github_pat_|gh[pous]_|xox[abp]-|sk[_-]|AKIA)[\w.~+@:%-]*|\bBearer\s+\S+|[^\s@]+@[^\s@]+\.[^\s@]+|\d{1,3}(\.\d{1,3}){3}|[\da-f:]*::[\da-f:.]+|([\da-f]{1,4}:){7}[\da-f]{1,4}|[\w.~+@:%-]{24,}/gi,m=>/^h/i.test(m)?'<URL>':m[0]=='/'?'<PATH>':m.includes('@')?'<EMAIL>':m.includes(' ')?'Bearer <TOKEN>':m.includes(':')?'<IP>':'<TOKEN>')})):[],traces:t})"#
     );
-    let mut buf = [0f64; 10 + 9 * 32];
+    let mut buf = [0f64; 10 + (9 + PACKED_TRACE_FIELDS) * 32];
     buf[0] = now_ms as f64;
     let errors = STATE.with(|s| {
         let s = s.borrow();
@@ -344,7 +408,9 @@ fn snapshot_json_at(now_ms: u64) -> String {
                 buf[start + 6] = f64::from(sample.stages[1]);
                 buf[start + 7] = sample.captured_at_us as f64;
                 buf[start + 8] = sample.presented_at_us as f64;
-                len += 9;
+                buf[start + 9..start + 9 + PACKED_TRACE_FIELDS]
+                    .copy_from_slice(&packed_trace_values(sample));
+                len += 9 + PACKED_TRACE_FIELDS;
             }
         });
     }
@@ -785,13 +851,15 @@ mod tests {
             stages: [2_000, 2_500],
         };
         core.borrow_mut().record_trace_sample(sample, 40_000);
+        let off = snapshot_json_at(10);
         assert_eq!(
-            parsed(&snapshot_json_at(10))["traces"]
-                .as_array()
-                .unwrap()
-                .len(),
+            parsed(&off)["traces"].as_array().unwrap().len(),
             0,
             "off records nothing"
+        );
+        assert!(
+            !off.contains("client_receive_us"),
+            "off snapshot must not expose client stage fields: {off}"
         );
 
         set_capture(true);
@@ -819,6 +887,106 @@ mod tests {
             "turning capture off clears the trace ring"
         );
         assert!(core.borrow().trace_samples().is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn snapshot_carries_client_stage_fields_and_packs_them_in_order() {
+        use ghostframe_client_core::trace::{ClientStages, TraceCodec, TraceDecoder, TraceSample};
+        fn sample(client: ClientStages) -> TraceSample {
+            TraceSample {
+                frame_seq: 12,
+                input_echo: 1_000,
+                echo_source: 1,
+                total_us: 31_000,
+                server_us: 4_500,
+                stages: [2_000, 2_500],
+                captured_at_us: 9_000,
+                presented_at_us: 40_000,
+                client,
+            }
+        }
+        let staged = ClientStages {
+            receive_us: Some(120),
+            decode_queue_us: Some(30),
+            decode_us: Some(140),
+            render_us: Some(80),
+            present_us: Some(45),
+            present_latch_us: Some(6),
+            codec: TraceCodec::H264,
+            decoder: TraceDecoder::WebCodecs,
+        };
+        assert_eq!(
+            packed_trace_values(&sample(staged)),
+            [120.0, 30.0, 140.0, 80.0, 45.0, 6.0, 2.0, 3.0]
+        );
+        assert_eq!(
+            packed_trace_values(&sample(ClientStages::default())),
+            [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0, 0.0]
+        );
+
+        let snap: serde_json::Value =
+            serde_json::from_str(&State::new().snapshot_json(20, &[sample(staged)], true)).unwrap();
+        let trace = &snap["traces"][0];
+        assert_eq!(trace["client_receive_us"], 120);
+        assert_eq!(trace["client_decode_queue_us"], 30);
+        assert_eq!(trace["client_decode_us"], 140);
+        assert_eq!(trace["client_render_us"], 80);
+        assert_eq!(trace["client_present_us"], 45);
+        assert_eq!(trace["client_present_latch_us"], 6);
+        assert_eq!(trace["client_codec"], "h264");
+        assert_eq!(trace["client_decoder"], "webcodecs");
+
+        let snap: serde_json::Value = serde_json::from_str(&State::new().snapshot_json(
+            20,
+            &[sample(ClientStages::default())],
+            true,
+        ))
+        .unwrap();
+        let absent = &snap["traces"][0];
+        assert!(absent.get("client_receive_us").is_none());
+        assert!(absent.get("client_codec").is_none());
+        assert!(absent.get("client_decoder").is_none());
+    }
+
+    #[test]
+    fn capture_disable_and_ttl_clears_client_marks() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+        use ghostframe_client_core::{ClientConfig, ClientCore};
+        reset();
+        let core = Rc::new(RefCell::new(ClientCore::new(ClientConfig::default(), 0)));
+        attach_core(Rc::clone(&core));
+        set_capture(true);
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 4,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            100,
+        );
+        assert_eq!(core.borrow().trace_marks().len(), 1);
+
+        set_capture(false);
+        assert!(
+            core.borrow().trace_marks().is_empty(),
+            "disabling capture clears in-flight client marks"
+        );
+
+        set_capture(true);
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 4,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            100,
+        );
+        assert_eq!(core.borrow().trace_marks().len(), 1);
+        let expired = parsed(&snapshot_json_at(DEFAULT_CAPTURE_TTL_MS));
+        assert_eq!(expired["capture"]["mode"], "off");
+        assert!(
+            core.borrow().trace_marks().is_empty(),
+            "TTL expiry clears in-flight client marks"
+        );
     }
 
     #[test]
@@ -893,6 +1061,7 @@ mod tests {
     }
     #[test]
     fn capture_ttl_expiry_clears_detail_and_trace_samples() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
         use ghostframe_client_core::{ClientConfig, ClientCore};
         reset();
         set_capture(true);
@@ -900,19 +1069,40 @@ mod tests {
         note_latency(latency());
         let core = Rc::new(RefCell::new(ClientCore::new(ClientConfig::default(), 0)));
         attach_core(Rc::clone(&core));
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 1,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            39_500,
+        );
+        core.borrow_mut().apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 1,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            39_900,
+        );
         core.borrow_mut().record_trace_sample(latency(), 40_000);
-        let on = parsed(&snapshot_json_at(100));
+        let on_json = snapshot_json_at(100);
+        let on = parsed(&on_json);
         assert_eq!(on["capture"]["mode"], "capture");
         assert_eq!(on["capture"]["detail_entries"], 1);
         assert_eq!(on["traces"].as_array().unwrap().len(), 1);
+        assert_eq!(on["traces"][0]["client_decode_us"], 400);
 
         // At the deadline the gate closes, detail/trace rings clear and the
         // core stops capturing; baseline latency and errors remain.
         note_error("kept baseline warning");
-        let expired = parsed(&snapshot_json_at(DEFAULT_CAPTURE_TTL_MS));
+        let expired_json = snapshot_json_at(DEFAULT_CAPTURE_TTL_MS);
+        let expired = parsed(&expired_json);
         assert_eq!(expired["capture"]["mode"], "off");
         assert_eq!(expired["capture"]["detail_entries"], 0);
         assert_eq!(expired["traces"].as_array().unwrap().len(), 0);
+        assert!(
+            !expired_json.contains("client_decode_us"),
+            "expired capture exposes no client stage fields: {expired_json}"
+        );
         assert_eq!(expired["recent_errors"].as_array().unwrap().len(), 1);
         assert_eq!(expired["stats_line"]["latest_latency"]["total_us"], 1);
         assert!(core.borrow().trace_samples().is_empty());

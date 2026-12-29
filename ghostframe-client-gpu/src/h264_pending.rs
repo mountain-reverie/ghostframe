@@ -27,7 +27,7 @@ pub(crate) const WARN_PENDING: usize = 4;
 
 #[derive(Debug, Default)]
 pub(crate) struct PendingFrames {
-    fifo: VecDeque<u32>,
+    fifo: VecDeque<(u32, u64)>,
 }
 
 impl PendingFrames {
@@ -37,14 +37,25 @@ impl PendingFrames {
 
     /// An access unit was handed to the decoder. Returns the answer owed for
     /// the unit pushed out of a full FIFO, if any.
-    pub(crate) fn fed(&mut self, frame_seq: u32) -> Option<(u32, H264Outcome)> {
+    pub(crate) fn fed(&mut self, frame_seq: u32, generation: u64) -> Option<(u32, H264Outcome)> {
         let evicted = if self.fifo.len() >= MAX_PENDING {
-            self.fifo.pop_front().map(|s| (s, H264Outcome::NotOutput))
+            self.fifo
+                .pop_front()
+                .map(|(s, _)| (s, H264Outcome::NotOutput))
         } else {
             None
         };
-        self.fifo.push_back(frame_seq);
+        self.fifo.push_back((frame_seq, generation));
         evicted
+    }
+
+    /// The capture generation recorded when the pending unit `pts` was fed.
+    pub(crate) fn generation_of(&self, pts: Option<i64>) -> Option<u64> {
+        let seq = pts.and_then(|p| u32::try_from(p).ok())?;
+        self.fifo
+            .iter()
+            .find(|(s, _)| *s == seq)
+            .map(|(_, generation)| *generation)
     }
 
     /// A picture tagged `pts` came out. Older pending units are refused, this
@@ -54,13 +65,13 @@ impl PendingFrames {
         let Some(seq) = pts.and_then(|p| u32::try_from(p).ok()) else {
             return Vec::new();
         };
-        let Some(at) = self.fifo.iter().position(|&s| s == seq) else {
+        let Some(at) = self.fifo.iter().position(|&(s, _)| s == seq) else {
             return Vec::new();
         };
         let mut out: Vec<_> = self
             .fifo
             .drain(..at)
-            .map(|s| (s, H264Outcome::NotOutput))
+            .map(|(s, _)| (s, H264Outcome::NotOutput))
             .collect();
         self.fifo.pop_front();
         out.push((seq, H264Outcome::Decoded));
@@ -72,7 +83,7 @@ impl PendingFrames {
     pub(crate) fn refuse_all(&mut self) -> Vec<(u32, H264Outcome)> {
         self.fifo
             .drain(..)
-            .map(|s| (s, H264Outcome::NotOutput))
+            .map(|(s, _)| (s, H264Outcome::NotOutput))
             .collect()
     }
 }
@@ -118,7 +129,7 @@ mod tests {
         seq: u32,
         results: &mut Vec<(u32, H264Outcome)>,
     ) {
-        results.extend(p.fed(seq));
+        results.extend(p.fed(seq, 0));
         for pts in d.decode(i64::from(seq)) {
             results.extend(p.output(Some(pts)));
         }
@@ -195,7 +206,7 @@ mod tests {
     #[test]
     fn untagged_and_unknown_pts_answer_nothing() {
         let mut p = PendingFrames::default();
-        p.fed(1);
+        p.fed(1, 7);
         assert!(p.output(None).is_empty());
         assert!(p.output(Some(-1)).is_empty());
         assert!(p.output(Some(99)).is_empty());
@@ -207,7 +218,7 @@ mod tests {
         let mut p = PendingFrames::default();
         let mut evicted = 0;
         for i in 0..(MAX_PENDING as u32 + 5) {
-            if p.fed((u32::MAX - 2).wrapping_add(i)).is_some() {
+            if p.fed((u32::MAX - 2).wrapping_add(i), 0).is_some() {
                 evicted += 1;
             }
             assert!(p.len() <= MAX_PENDING);
@@ -217,5 +228,16 @@ mod tests {
         let seq = (u32::MAX - 2).wrapping_add(10);
         let r = p.output(Some(i64::from(seq)));
         assert_eq!(r.last(), Some(&(seq, H264Outcome::Decoded)));
+    }
+
+    #[test]
+    fn a_pending_unit_keeps_the_generation_it_was_fed_in() {
+        let mut p = PendingFrames::default();
+        p.fed(3, 11);
+        p.fed(4, 12);
+        assert_eq!(p.generation_of(Some(3)), Some(11));
+        assert_eq!(p.generation_of(Some(4)), Some(12));
+        let _ = p.output(Some(4));
+        assert_eq!(p.generation_of(Some(4)), None);
     }
 }

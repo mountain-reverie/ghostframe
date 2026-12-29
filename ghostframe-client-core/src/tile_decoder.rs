@@ -86,6 +86,11 @@ const TICK_EVERY: usize = 256;
 pub enum BatchStep<P> {
     /// A result, as `decode_into` would give it.
     Out(Decoded<P>),
+    /// A tile payload's pixels are about to be decoded (or, for CDF 5/3, its
+    /// passes integrated). Emitted after any pending picture that must be
+    /// flushed first, and not for a CDF 5/3 pass that is merely forwarded to a
+    /// GPU decoder.
+    DecodeStart { frame_seq: u32 },
     /// A CDF 5/3 reconstruction (milliseconds) is about to run. The consumer
     /// can send what it has finished first.
     BeforeReconstruct,
@@ -257,7 +262,7 @@ impl TileDecoder {
             match step {
                 BatchStep::Out(Decoded::Event(ev)) => out.push(ev),
                 BatchStep::Out(Decoded::Placed { placed, .. }) => match placed {},
-                BatchStep::BeforeReconstruct | BatchStep::Tick => {}
+                BatchStep::DecodeStart { .. } | BatchStep::BeforeReconstruct | BatchStep::Tick => {}
             }
             true
         });
@@ -338,6 +343,17 @@ impl TileDecoder {
                 generation,
                 data,
             } => {
+                // The actual work for this payload starts here, after any
+                // pending picture it forced out above. A CDF 5/3 pass handed
+                // to a GPU decoder is forwarded, not decoded here.
+                let cpu_decode = match &data {
+                    TileData::Solid(_) | TileData::PalRle { .. } => true,
+                    TileData::Cdf53 { .. } => !self.cdf53_passthrough,
+                    TileData::Cdf53Wire { .. } => false,
+                };
+                if cpu_decode && !emit(sink, BatchStep::DecodeStart { frame_seq }) {
+                    return false;
+                }
                 let pixels = match data {
                     TileData::Solid(bgra) => TilePixels::Solid(bgra),
                     TileData::PalRle {
@@ -1072,7 +1088,7 @@ mod tests {
                     tile_x, placed: p, ..
                 }) => placed.push((tile_x, p)),
                 BatchStep::Out(Decoded::Event(_)) => panic!("slots were free"),
-                BatchStep::BeforeReconstruct | BatchStep::Tick => {}
+                BatchStep::DecodeStart { .. } | BatchStep::BeforeReconstruct | BatchStep::Tick => {}
             }
             true
         });
@@ -1151,11 +1167,12 @@ mod tests {
         let (mut dec, _) = setup();
         let mut log = Vec::new();
         dec.decode_batch_into(events.clone(), &mut NoSlots, |_, step| {
-            log.push(match step {
-                BatchStep::Out(_) => 'o',
-                BatchStep::BeforeReconstruct => 'r',
-                BatchStep::Tick => 't',
-            });
+            match step {
+                BatchStep::Out(_) => log.push('o'),
+                BatchStep::BeforeReconstruct => log.push('r'),
+                BatchStep::Tick => log.push('t'),
+                BatchStep::DecodeStart { .. } => {}
+            }
             true
         });
         assert_eq!(log.iter().collect::<String>(), "rororo");
@@ -1170,7 +1187,7 @@ mod tests {
             match step {
                 BatchStep::Tick => ticks += 1,
                 BatchStep::Out(_) => outs += 1,
-                BatchStep::BeforeReconstruct => {}
+                BatchStep::DecodeStart { .. } | BatchStep::BeforeReconstruct => {}
             }
             true
         });
@@ -1208,6 +1225,83 @@ mod tests {
             assert!(tile_of(&batch[0]).is_some(), "the picture first");
             assert!(tile_of(&batch[1]).is_none());
         }
+    }
+
+    #[test]
+    fn decode_start_is_reported_when_each_payload_actually_decodes() {
+        let solid = |frame_seq, x| Event::TilePayload {
+            frame_seq,
+            tile_x: x,
+            tile_y: 0,
+            generation: 0,
+            data: TileData::Solid([frame_seq as u8, 0, 0, 255]),
+        };
+        let (mut dec, _) = setup();
+        let mut log = Vec::new();
+        dec.decode_batch_into([solid(7, 0), solid(8, 1)], &mut NoSlots, |_, step| {
+            match step {
+                BatchStep::DecodeStart { frame_seq } => log.push(format!("start {frame_seq}")),
+                BatchStep::Out(decoded) => {
+                    let Decoded::Event(Event::TileReady { frame_seq, .. }) = decoded else {
+                        panic!("expected a tile")
+                    };
+                    log.push(format!("out {frame_seq}"));
+                }
+                BatchStep::BeforeReconstruct | BatchStep::Tick => {}
+            }
+            true
+        });
+        assert_eq!(log, ["start 7", "out 7", "start 8", "out 8"]);
+
+        // A flush forced by the next payload happens before that payload's
+        // DecodeStart: the pending picture is the work that comes first.
+        let mut events = cdf_events(0, 0, true, 3, 10);
+        let last_cdf_seq = 10 + events.len() as u32 - 1;
+        events.push(solid(99, 0));
+        let (mut dec, _) = setup();
+        let mut log = Vec::new();
+        dec.decode_batch_into(events, &mut NoSlots, |_, step| {
+            match step {
+                BatchStep::DecodeStart { frame_seq } => log.push(format!("start {frame_seq}")),
+                BatchStep::Out(decoded) => {
+                    let Decoded::Event(Event::TileReady { frame_seq, .. }) = decoded else {
+                        panic!("expected a tile")
+                    };
+                    log.push(format!("out {frame_seq}"));
+                }
+                BatchStep::BeforeReconstruct | BatchStep::Tick => {}
+            }
+            true
+        });
+        let flushed = log
+            .iter()
+            .position(|e| *e == format!("out {last_cdf_seq}"))
+            .expect("the pending tile flushed");
+        let solid_start = log
+            .iter()
+            .position(|e| *e == "start 99")
+            .expect("the solid started");
+        assert!(
+            solid_start > flushed,
+            "start 99 must follow the flushed picture: {log:?}"
+        );
+    }
+
+    #[test]
+    fn passthrough_cdf53_payloads_do_not_start_a_cpu_decode() {
+        let mut events = cdf_events(0, 0, true, 3, 10);
+        events.push(payload(1, TileData::Solid([1, 2, 3, 255])));
+        let (dec, _) = setup();
+        let mut starts = Vec::new();
+        let mut dec = dec.with_cdf53_passthrough(true);
+        dec.decode_batch_into(events, &mut NoSlots, |_, step| {
+            match step {
+                BatchStep::DecodeStart { frame_seq } => starts.push(frame_seq),
+                BatchStep::Out(_) | BatchStep::BeforeReconstruct | BatchStep::Tick => {}
+            }
+            true
+        });
+        assert_eq!(starts, [7], "only the Solid is decoded on the CPU");
     }
 
     #[test]

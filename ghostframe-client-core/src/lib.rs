@@ -272,6 +272,24 @@ pub struct ClientCore {
     pub(crate) stats: ClientStats,
     /// Whether detailed trace samples are being captured.
     trace_capture: bool,
+    /// Monotonic capture-window generation, bumped whenever the core's
+    /// capture window is reset (toggle, clear, session reset).
+    trace_generation: u64,
+    /// Bounded per-frame stage marks collected only while capturing.
+    trace_marks: trace::FrameTraceMarks,
+    /// Shared capture epoch for native mark writes; read before each mark so
+    /// a clear during an event drain drops old-window marks only and keeps
+    /// marks recorded after the clear.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_mark_epoch: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    /// When the current `handle_datagram`/`on_timeout` call began, while
+    /// capturing: marks inside the call are its `now_us` plus the time since.
+    #[cfg(not(target_arch = "wasm32"))]
+    trace_call_start: Option<std::time::Instant>,
+    /// Browser-side microsecond clock for inline decode timing; the wasm core
+    /// has no std `Instant`, so the app installs its `performance.now` clock.
+    #[cfg(target_arch = "wasm32")]
+    trace_clock: Option<fn() -> u64>,
     /// Bounded ring of presented input trace samples while capturing.
     pub(crate) trace_samples: Vec<trace::TraceSample>,
 }
@@ -311,6 +329,14 @@ impl ClientCore {
             records_malformed: 0,
             stats: ClientStats::new(now_us),
             trace_capture: false,
+            trace_generation: 0,
+            trace_marks: trace::FrameTraceMarks::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_mark_epoch: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            trace_call_start: None,
+            #[cfg(target_arch = "wasm32")]
+            trace_clock: None,
             trace_samples: Vec::new(),
         };
 
@@ -493,10 +519,13 @@ impl ClientCore {
     /// On native builds this also tells the server to start/stop sending
     /// trace records; the browser build has no server trace path.
     pub fn set_trace_capture(&mut self, on: bool) {
-        #[cfg(not(target_arch = "wasm32"))]
         let changed = self.trace_capture != on;
         self.trace_capture = on;
+        if changed {
+            self.trace_generation = self.trace_generation.wrapping_add(1);
+        }
         if !on {
+            self.trace_marks.clear();
             self.trace_samples.clear();
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -507,6 +536,129 @@ impl ClientCore {
                 ghostframe_protocol::trace::TraceSubscribe { on }.encode(&mut msg);
                 self.outbox.push_back(PollOutput::Stream(msg));
             }
+        }
+    }
+
+    /// Whether detailed client diagnostics capture is enabled.
+    pub fn is_trace_capturing(&self) -> bool {
+        self.trace_capture
+    }
+
+    /// The current capture-window generation.
+    pub fn trace_generation(&self) -> u64 {
+        self.trace_generation
+    }
+
+    /// The bounded per-frame client stage marks, oldest first.
+    pub fn trace_marks(&self) -> &trace::FrameTraceMarks {
+        &self.trace_marks
+    }
+
+    /// Apply one platform/renderer stage mark when capture is enabled.
+    pub fn apply_trace_phase(&mut self, phase: trace::TracePhase, at_us: u64) {
+        if !self.trace_capture {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.sync_live_mark_generation();
+        self.trace_marks.apply_phase(phase, at_us);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_trace_clock(&mut self, clock: fn() -> u64) {
+        self.trace_clock = Some(clock);
+    }
+
+    /// Note the start of a call whose marks [`Self::trace_at`] will time.
+    /// Reads no clock while capture is off.
+    fn begin_trace_call(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.trace_capture {
+            self.trace_call_start = Some(std::time::Instant::now());
+        }
+    }
+
+    /// The time now on the caller's clock, inside a call that was given
+    /// `now_us`. Only while capturing.
+    fn trace_at(&self, now_us: u64) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let spent = self.trace_call_start.map_or(0, |start| {
+                std::time::Instant::now()
+                    .saturating_duration_since(start)
+                    .as_micros() as u64
+            });
+            now_us.saturating_add(spent)
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.trace_clock.map_or(now_us, |clock| clock().max(now_us))
+    }
+
+    /// Set the capture-window generation of the client mark table. Changing
+    /// it clears marks from the old window; marks recorded afterwards belong
+    /// to the new generation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_trace_mark_generation(&mut self, generation: u64) {
+        self.trace_marks.set_generation(generation);
+    }
+
+    /// Follow the shared diagnostics epoch before each mark so a clear that
+    /// lands during a datagram drain cannot discard marks recorded after it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_trace_mark_epoch_source(
+        &mut self,
+        source: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) {
+        self.trace_mark_epoch = Some(source);
+        self.sync_live_mark_generation();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn sync_live_mark_generation(&mut self) {
+        if let Some(source) = &self.trace_mark_epoch {
+            let generation = source.load(std::sync::atomic::Ordering::Acquire);
+            self.trace_marks.set_generation(generation);
+        }
+    }
+
+    /// Set the capture-window generation of the server trace ring. Changing
+    /// it clears records from the old window, including any partially
+    /// buffered trace frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_server_trace_generation(&mut self, generation: u64) {
+        self.stats.set_trace_generation(generation);
+    }
+
+    /// Drop in-flight client stage marks without changing the capture flag.
+    pub fn clear_trace_marks(&mut self) {
+        self.trace_marks.clear();
+        self.trace_generation = self.trace_generation.wrapping_add(1);
+    }
+
+    pub(crate) fn note_trace_datagram(
+        &mut self,
+        frame_seq: u32,
+        now_us: u64,
+        codec: trace::TraceCodec,
+    ) {
+        if self.trace_capture {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.sync_live_mark_generation();
+            self.trace_marks.note_datagram(frame_seq, now_us, codec);
+        }
+    }
+
+    pub(crate) fn note_trace_ready(
+        &mut self,
+        frame_seq: u32,
+        now_us: u64,
+        codec: trace::TraceCodec,
+    ) {
+        if self.trace_capture {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.sync_live_mark_generation();
+            let at_us = self.trace_at(now_us);
+            self.trace_marks.note_ready(frame_seq, at_us, codec);
         }
     }
 
@@ -539,8 +691,13 @@ impl ClientCore {
         if self.trace_samples.len() == trace::TRACE_RING_CAPACITY {
             self.trace_samples.remove(0);
         }
+        let client = self.trace_marks.take_stages(latency.frame_seq);
         self.trace_samples
-            .push(trace::TraceSample::from_latency(&latency, presented_at_us));
+            .push(trace::TraceSample::from_latency_with_client(
+                &latency,
+                presented_at_us,
+                client,
+            ));
     }
 
     /// The bounded ring of presented trace samples, oldest first.
@@ -548,9 +705,12 @@ impl ClientCore {
         &self.trace_samples
     }
 
-    /// Drop the captured trace samples (without changing the capture flag).
+    /// Drop the captured trace samples and in-flight marks (without changing
+    /// the capture flag).
     pub fn clear_trace_samples(&mut self) {
         self.trace_samples.clear();
+        self.trace_marks.clear();
+        self.trace_generation = self.trace_generation.wrapping_add(1);
     }
 
     /// Ask the server to start (`true`) or stop (`false`) sending stats
@@ -905,6 +1065,7 @@ impl ClientCore {
     /// deadlines may be due in a single call. Returns the render events of repaint holds that
     /// reached their bound (otherwise `handle_datagram` is the source of `Event`s).
     pub fn on_timeout(&mut self, now_us: u64) -> Vec<Event> {
+        self.begin_trace_call();
         // `FecRx` flushes the ACK batch (and the reports and repair
         // requests) first: a frame ack goes out right behind a batch that left
         // now, sharing its packet, and on its own once overdue.
@@ -937,13 +1098,7 @@ impl ClientCore {
         // same path: counted, then pixel-decoded if this core decodes.
         let released = self.repaint_hold.on_timeout(now_us);
         self.tally_events(&released);
-        match self.decoder.as_mut() {
-            Some(decoder) => released
-                .into_iter()
-                .filter_map(|e| decoder.decode(e))
-                .collect(),
-            None => released,
-        }
+        self.decode_payload_events(released, now_us)
     }
 
     /// Move what `FecRx` queued (ACK, reports, repair requests, repair-status

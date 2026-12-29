@@ -1,6 +1,6 @@
 FROM busybox:latest AS busybox
 
-FROM headscale/headscale:v0.29.8
+FROM headscale/headscale:v0.29.9
 
 # Copy busybox shell so we can run the entrypoint script.
 COPY --from=busybox /bin/sh /bin/sh

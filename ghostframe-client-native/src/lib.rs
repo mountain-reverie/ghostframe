@@ -38,6 +38,7 @@ pub use ghostframe_client_core::ClientDisplay;
 use ghostframe_client_core::TileDelivery;
 pub use ghostframe_client_core::echo::InputLatency;
 pub use ghostframe_client_core::trace::TraceSample;
+use ghostframe_client_core::trace::{ClientStages, FrameTraceMarks, TracePhase};
 #[cfg(not(target_arch = "wasm32"))]
 pub use ghostframe_client_core::trace::{
     ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, TraceEventKind,
@@ -219,12 +220,17 @@ pub(crate) struct NativeDiagnosticsState {
     last_input_latency: Option<InputLatency>,
     trace_capture: bool,
     trace_samples: ghostframe_client_core::trace::TraceRing<TraceSample>,
+    trace_marks: FrameTraceMarks,
     server_trace_records: Vec<ServerTraceEntry>,
     recent_errors: Vec<NativeDiagnosticEvent>,
     core_stats: NativeCoreStats,
     /// Bumped whenever rings must be cleared in the net thread's authoritative
     /// `ClientNet` copies as well (capture transition, reset or explicit clear).
     trace_epoch: u64,
+    /// Bumped only when authoritative server trace records must be cleared
+    /// (capture transition, reset or server-ring clear), so clearing client
+    /// marks/samples does not discard the mirrored server ring.
+    server_trace_epoch: u64,
 }
 
 impl Default for NativeDiagnosticsState {
@@ -235,10 +241,12 @@ impl Default for NativeDiagnosticsState {
             trace_samples: ghostframe_client_core::trace::TraceRing::new(
                 ghostframe_client_core::trace::TRACE_RING_CAPACITY,
             ),
+            trace_marks: FrameTraceMarks::default(),
             server_trace_records: Vec::new(),
             recent_errors: Vec::new(),
             core_stats: NativeCoreStats::default(),
             trace_epoch: 0,
+            server_trace_epoch: 0,
         }
     }
 }
@@ -258,13 +266,24 @@ impl std::fmt::Debug for NativeDiagnosticsState {
 
 impl NativeDiagnosticsState {
     /// Record one echoed latency on a successful publish. A frame without an
-    /// echo leaves the last observed latency in place; trace samples are
-    /// recorded only while capture is enabled.
-    pub(crate) fn record_latency(&mut self, latency: InputLatency, presented_at_us: u64) {
+    /// echo leaves the last observed latency in place; a trace sample is
+    /// recorded only while capture is enabled in the same capture window
+    /// (`trace_epoch`) that applied the frame's content.
+    pub(crate) fn record_latency(
+        &mut self,
+        latency: InputLatency,
+        presented_at_us: u64,
+        trace_epoch: Option<u64>,
+    ) {
         self.last_input_latency = Some(latency);
-        if self.trace_capture {
+        if self.trace_capture && trace_epoch == Some(self.trace_epoch) {
+            let client = self.trace_marks.take_stages(latency.frame_seq);
             self.trace_samples
-                .push(TraceSample::from_latency(&latency, presented_at_us));
+                .push(TraceSample::from_latency_with_client(
+                    &latency,
+                    presented_at_us,
+                    client,
+                ));
         }
     }
 
@@ -284,12 +303,14 @@ impl NativeDiagnosticsState {
         }
         self.trace_capture = on;
         self.trace_samples.clear();
+        self.trace_marks.clear();
         self.server_trace_records.clear();
         true
     }
 
     fn clear_trace_samples(&mut self) {
         self.trace_samples.clear();
+        self.trace_marks.clear();
     }
 
     fn clear_server_trace_records(&mut self) {
@@ -298,12 +319,18 @@ impl NativeDiagnosticsState {
 
     fn reset_trace_rings(&mut self) {
         self.trace_samples.clear();
+        self.trace_marks.clear();
         self.server_trace_records.clear();
     }
 
     fn bump_trace_epoch(&mut self, slot: &AtomicU64) {
         self.trace_epoch = self.trace_epoch.wrapping_add(1);
         slot.store(self.trace_epoch, AtomicOrdering::Release);
+    }
+
+    fn bump_server_trace_epoch(&mut self, slot: &AtomicU64) {
+        self.server_trace_epoch = self.server_trace_epoch.wrapping_add(1);
+        slot.store(self.server_trace_epoch, AtomicOrdering::Release);
     }
 }
 
@@ -318,6 +345,8 @@ pub struct DiagnosticsHandle {
     /// Mirrors `trace_epoch` for the net thread's ring-clear check without
     /// taking the state mutex while nothing changed.
     trace_epoch: Arc<AtomicU64>,
+    /// Mirrors `server_trace_epoch` for the server-record mirror's clear check.
+    server_trace_epoch: Arc<AtomicU64>,
     /// Frames published by the render thread; atomic so the render thread
     /// does not take the state mutex for a frame without an echoed input.
     frames_presented: Arc<AtomicU64>,
@@ -355,6 +384,18 @@ impl DiagnosticsHandle {
         self.trace_epoch.load(AtomicOrdering::Acquire)
     }
 
+    pub(crate) fn server_trace_epoch(&self) -> u64 {
+        self.server_trace_epoch.load(AtomicOrdering::Acquire)
+    }
+
+    pub(crate) fn trace_epoch_arc(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.trace_epoch)
+    }
+
+    pub(crate) fn server_trace_epoch_arc(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.server_trace_epoch)
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision.load(AtomicOrdering::Acquire)
     }
@@ -367,15 +408,28 @@ impl DiagnosticsHandle {
         self.frames_presented.load(AtomicOrdering::Relaxed)
     }
 
-    /// Record one published frame. Off the latency/capture path this is two
-    /// atomics and no mutex. Called by the render thread for every publish.
+    /// Record one published frame in the current capture window. Off the
+    /// latency/capture path this is two atomics and no mutex. Called by the
+    /// render thread for every publish.
+    #[cfg(test)]
     pub(crate) fn record_publish(&self, frame: &PublishedFrame, presented_at_us: u64) {
+        self.record_publish_in_epoch(frame, presented_at_us, Some(self.trace_epoch()));
+    }
+
+    /// Record one published frame, attributing its trace sample to the capture
+    /// window `trace_epoch` that applied the frame's content.
+    pub(crate) fn record_publish_in_epoch(
+        &self,
+        frame: &PublishedFrame,
+        presented_at_us: u64,
+        trace_epoch: Option<u64>,
+    ) {
         self.frames_presented.fetch_add(1, AtomicOrdering::Relaxed);
         if let Some(latency) = frame.input_latency {
             self.state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .record_latency(latency, presented_at_us);
+                .record_latency(latency, presented_at_us, trace_epoch);
         }
         self.bump_revision();
     }
@@ -389,6 +443,7 @@ impl DiagnosticsHandle {
         let changed = state.set_trace_capture(on);
         if changed {
             state.bump_trace_epoch(&self.trace_epoch);
+            state.bump_server_trace_epoch(&self.server_trace_epoch);
         }
         self.capture_flag.store(on, AtomicOrdering::Release);
         drop(state);
@@ -404,26 +459,31 @@ impl DiagnosticsHandle {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.reset_trace_rings();
         state.bump_trace_epoch(&self.trace_epoch);
+        state.bump_server_trace_epoch(&self.server_trace_epoch);
         drop(state);
         self.bump_revision();
     }
 
-    /// Drop captured trace samples without changing the capture flag.
+    /// Drop captured trace samples and in-flight marks without changing the
+    /// capture flag. The epoch bump makes the net thread clear the core's
+    /// authoritative marks too, so a mirror cannot restore old marks.
     pub fn clear_trace_samples(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear_trace_samples();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.clear_trace_samples();
+        state.bump_trace_epoch(&self.trace_epoch);
+        drop(state);
         self.bump_revision();
     }
 
     /// Drop captured server trace records without changing the capture flag.
     /// The epoch bump makes the net thread clear its authoritative ring too,
-    /// so a mirror cannot restore records from before the clear.
+    /// so a mirror cannot restore records from before the clear. The client
+    /// capture epoch is untouched: server-only clears leave client marks and
+    /// the render hook window alone.
     pub fn clear_server_trace_records(&self) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.clear_server_trace_records();
-        state.bump_trace_epoch(&self.trace_epoch);
+        state.bump_server_trace_epoch(&self.server_trace_epoch);
         drop(state);
         self.bump_revision();
     }
@@ -478,6 +538,78 @@ impl DiagnosticsHandle {
             .trace_samples
             .as_slice()
             .to_vec()
+    }
+
+    /// Atomic fast-path check used by hot-path call sites before reading a
+    /// clock or taking the diagnostics mutex.
+    pub fn is_trace_capturing_fast(&self) -> bool {
+        self.capture_flag.load(AtomicOrdering::Acquire)
+    }
+
+    /// Apply one client stage phase when capture is currently enabled.
+    pub fn apply_trace_phase(&self, phase: TracePhase, at_us: u64) {
+        if !self.capture_flag.load(AtomicOrdering::Acquire) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.trace_capture {
+            state.trace_marks.apply_phase(phase, at_us);
+        }
+    }
+
+    /// Apply one client stage phase only if capture is still on in the same
+    /// capture window `expected_epoch`. The epoch check is under the state
+    /// lock, so a hook from an old window cannot write marks after a clear or
+    /// a capture toggle even if it runs before the render loop resyncs.
+    pub fn apply_trace_phase_if_epoch(&self, phase: TracePhase, at_us: u64, expected_epoch: u64) {
+        if !self.capture_flag.load(AtomicOrdering::Acquire)
+            || self.trace_epoch.load(AtomicOrdering::Acquire) != expected_epoch
+        {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.trace_capture && state.trace_epoch == expected_epoch {
+            state.trace_marks.apply_phase(phase, at_us);
+        }
+    }
+
+    /// Merge first-wins marks mirrored from the core while capture is enabled.
+    pub fn merge_trace_marks(&self, marks: &FrameTraceMarks) {
+        if !self.capture_flag.load(AtomicOrdering::Acquire) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.trace_capture {
+            state.trace_marks.merge_from(marks);
+        }
+    }
+
+    /// Drop in-flight client stage marks. Bumps the epoch so the net thread
+    /// clears the core's authoritative marks and a mirror cannot restore them.
+    pub fn clear_trace_marks(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.trace_marks.clear();
+        state.bump_trace_epoch(&self.trace_epoch);
+        drop(state);
+        self.bump_revision();
+    }
+
+    /// Number of in-flight frame mark records (diagnostics/tests).
+    pub fn trace_mark_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trace_marks
+            .len()
+    }
+
+    /// Measured stages currently held for `frame_seq` (diagnostics/tests).
+    pub fn trace_stages_for(&self, frame_seq: u32) -> ClientStages {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trace_marks
+            .stages_for(frame_seq)
     }
 }
 
@@ -745,6 +877,9 @@ impl Client {
         if self.threads.is_some() {
             return Err(ClientError::Connect("already connected".into()));
         }
+        // Every session starts with empty trace rings, even if an earlier
+        // connect failed before a session was recorded.
+        self.diagnostics.reset_trace_rings();
 
         // The peer label quinn-proto will use. If `host` is an IP literal we
         // keep it so logs and packet captures read naturally; otherwise we
@@ -815,6 +950,10 @@ impl Client {
         let mut client_net =
             payload_delivery(ClientNet::new(net_config, 0)?.with_extra_cert_pins(cert_hashes));
         client_net.connect(remote, 0)?;
+        client_net.set_trace_epoch_sources(
+            self.diagnostics.trace_epoch_arc(),
+            self.diagnostics.server_trace_epoch_arc(),
+        );
 
         // One per `connect`: the session's shared state, wake fd included.
         let ctl =
@@ -911,8 +1050,16 @@ impl Client {
 
         let (decode_tx, decode_rx) = backlog::counted::<ghostframe_client_core::Event>();
         let decode_render_tx = render_tx.clone();
+        let decode_diagnostics = self.diagnostics.clone();
         let decode_handle = spawn_supervised(Role::Decode, Arc::clone(&ctl), move || {
-            decode_thread::run(decode_rx, decode_render_tx, slot_allocator, cdf53_on_gpu)
+            decode_thread::run(
+                decode_rx,
+                decode_render_tx,
+                slot_allocator,
+                cdf53_on_gpu,
+                decode_diagnostics,
+                base,
+            )
         })
         .map_err(ClientError::Io)?;
         threads.add(Role::Decode, decode_handle);
@@ -965,9 +1112,12 @@ impl Client {
         // set, which also quiets the supervisor before sending any.
         self.net_cmd_tx = None;
         self.render_tx = None;
-        if let Some(mut threads) = self.threads.take() {
+        let had_session = if let Some(mut threads) = self.threads.take() {
             threads.shutdown();
-        }
+            true
+        } else {
+            false
+        };
         self.ctl = None;
         // The render thread is joined, so nothing can republish: whatever is
         // still in the slot names a buffer whose dmabuf fd was closed when
@@ -977,6 +1127,12 @@ impl Client {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        if had_session {
+            // The threads that could still write trace state are joined; drop
+            // the finished session's rings so a later session (or snapshot)
+            // never mixes them with the next one.
+            self.diagnostics.reset_trace_rings();
+        }
     }
 
     /// The eventfd to add to the host's own `poll`/`epoll` set.
@@ -1288,6 +1444,98 @@ mod delivery_tests {
 #[cfg(test)]
 mod diagnostics_tests {
     use super::*;
+    use ghostframe_client_core::trace::{TraceCodec, TraceDecoder};
+
+    fn published_frame_with(latency: Option<InputLatency>) -> PublishedFrame {
+        PublishedFrame {
+            frame_id: 1,
+            buffer_id: 0,
+            damage: vec![],
+            since_previous: None,
+            width: 8,
+            height: 8,
+            modifier: 0,
+            drm_format: 0,
+            fd: -1,
+            planes: vec![],
+            input_latency: latency,
+        }
+    }
+
+    #[test]
+    fn handle_marks_only_when_capturing_and_clears_on_disable() {
+        let handle = DiagnosticsHandle::default();
+        let mut ready = FrameTraceMarks::default();
+        ready.note_ready(7, 50, TraceCodec::Tile);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        handle.merge_trace_marks(&ready);
+        assert_eq!(handle.trace_mark_count(), 0, "off path ignores marks");
+        assert!(!handle.is_trace_capturing_fast());
+
+        handle.set_trace_capture(true);
+        assert!(handle.is_trace_capturing_fast());
+        handle.merge_trace_marks(&ready);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        handle.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 7,
+                decoder: TraceDecoder::CpuTile,
+            },
+            150,
+        );
+        assert_eq!(handle.trace_stages_for(7).decode_us, Some(50));
+        handle.set_trace_capture(false);
+        assert_eq!(handle.trace_mark_count(), 0);
+    }
+
+    #[test]
+    fn publish_sample_takes_measured_client_stages_when_capturing() {
+        let handle = DiagnosticsHandle::default();
+        handle.set_trace_capture(true);
+        let mut ready = FrameTraceMarks::default();
+        ready.note_datagram(9, 400, TraceCodec::H264);
+        ready.note_ready(9, 500, TraceCodec::H264);
+        handle.merge_trace_marks(&ready);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 9,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            600,
+        );
+        handle.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 9,
+                decoder: TraceDecoder::WebCodecs,
+            },
+            700,
+        );
+        let latency = InputLatency {
+            total_us: 1_000,
+            server_us: 300,
+            echo_source: 1,
+            frame_seq: 9,
+            input_echo: 100,
+            stages: [100, 200],
+        };
+        handle.record_publish(&published_frame_with(Some(latency)), 1_100);
+        let samples = handle.trace_samples();
+        assert_eq!(samples[0].client.receive_us, Some(100));
+        assert_eq!(samples[0].client.decode_queue_us, Some(100));
+        assert_eq!(samples[0].client.decode_us, Some(100));
+    }
 
     fn config(supports_h264: bool) -> Config {
         Config {
@@ -1366,8 +1614,10 @@ mod diagnostics_tests {
         assert!(handle.trace_samples().is_empty());
         handle.clear_trace_samples();
         let epoch = handle.trace_epoch();
+        let server_epoch = handle.server_trace_epoch();
         handle.clear_server_trace_records();
-        assert!(handle.trace_epoch() != epoch);
+        assert_eq!(handle.trace_epoch(), epoch);
+        assert!(handle.server_trace_epoch() != server_epoch);
         assert!(
             handle.is_trace_capturing(),
             "clearing server records preserves capture"
@@ -1378,6 +1628,176 @@ mod diagnostics_tests {
             handle.capture_flag().load(AtomicOrdering::Acquire),
             handle.is_trace_capturing()
         );
+    }
+
+    #[test]
+    fn clearing_server_trace_records_leaves_client_trace_epoch_and_marks_alone() {
+        let handle = DiagnosticsHandle::default();
+        handle.set_trace_capture(true);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 5,
+                decoder: TraceDecoder::CpuTile,
+            },
+            100,
+        );
+        handle.apply_trace_phase(
+            TracePhase::DecodeEnd {
+                frame_seq: 5,
+                decoder: TraceDecoder::CpuTile,
+            },
+            180,
+        );
+        let trace_epoch = handle.trace_epoch();
+        let server_epoch = handle.server_trace_epoch();
+        handle.clear_server_trace_records();
+        assert_eq!(
+            handle.trace_epoch(),
+            trace_epoch,
+            "clearing server records must not reset the client trace window"
+        );
+        assert_ne!(handle.server_trace_epoch(), server_epoch);
+        assert!(
+            handle.is_trace_capturing(),
+            "server clear preserves capture"
+        );
+        assert_eq!(
+            handle.trace_stages_for(5).decode_us,
+            Some(80),
+            "client stage marks survive a server-only clear"
+        );
+    }
+
+    #[test]
+    fn clearing_trace_samples_or_marks_is_durable_while_other_rings_survive() {
+        let handle = DiagnosticsHandle::default();
+        handle.set_trace_capture(true);
+        let latency = InputLatency {
+            total_us: 1_000,
+            server_us: 300,
+            echo_source: 1,
+            frame_seq: 7,
+            input_echo: 100,
+            stages: [100, 200],
+        };
+        handle.record_publish(&published_frame_with(Some(latency)), 1_100);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 8,
+                decoder: TraceDecoder::CpuTile,
+            },
+            1_200,
+        );
+        handle
+            .state()
+            .lock()
+            .unwrap()
+            .server_trace_records
+            .push(ServerTraceEntry {
+                record: ServerTraceRecord {
+                    frame_seq: 7,
+                    ..Default::default()
+                },
+                events: Vec::new(),
+            });
+
+        let epoch = handle.trace_epoch();
+        let revision = handle.revision();
+        handle.clear_trace_samples();
+        assert!(handle.trace_samples().is_empty(), "samples cleared");
+        assert_eq!(handle.trace_mark_count(), 0, "marks cleared with samples");
+        assert!(handle.is_trace_capturing(), "capture preserved");
+        assert_ne!(handle.trace_epoch(), epoch, "clear advances the epoch");
+        assert!(handle.revision() > revision, "clear dirties the snapshot");
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records.len(),
+            1,
+            "clearing samples leaves server records alone"
+        );
+
+        handle.set_trace_capture(true);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 9,
+                decoder: TraceDecoder::CpuTile,
+            },
+            1_300,
+        );
+        let epoch = handle.trace_epoch();
+        let revision = handle.revision();
+        handle.clear_trace_marks();
+        assert_eq!(handle.trace_mark_count(), 0, "marks cleared");
+        assert!(handle.is_trace_capturing(), "capture preserved");
+        assert_ne!(handle.trace_epoch(), epoch, "clear marks advances epoch");
+        assert!(handle.revision() > revision, "clear marks dirties snapshot");
+        assert_eq!(
+            handle.state().lock().unwrap().server_trace_records.len(),
+            1,
+            "clearing marks leaves server records alone"
+        );
+    }
+
+    #[test]
+    fn session_teardown_forgets_all_trace_rings_and_keeps_capture() {
+        let mut client = Client::new(config(false)).expect("create client");
+        client.set_trace_capture(true);
+        let handle = client.diagnostics_handle();
+        let latency = InputLatency {
+            total_us: 1_000,
+            server_us: 300,
+            echo_source: 1,
+            frame_seq: 7,
+            input_echo: 100,
+            stages: [100, 200],
+        };
+        handle.record_publish(&published_frame_with(Some(latency)), 1_100);
+        handle.apply_trace_phase(
+            TracePhase::DecodeStart {
+                frame_seq: 8,
+                decoder: TraceDecoder::CpuTile,
+            },
+            1_200,
+        );
+        handle
+            .state()
+            .lock()
+            .unwrap()
+            .server_trace_records
+            .push(ServerTraceEntry {
+                record: ServerTraceRecord {
+                    frame_seq: 7,
+                    ..Default::default()
+                },
+                events: Vec::new(),
+            });
+        assert_eq!(handle.trace_samples().len(), 1);
+        assert_eq!(handle.trace_mark_count(), 1);
+        assert_eq!(handle.state().lock().unwrap().server_trace_records.len(), 1);
+        let epoch = handle.trace_epoch();
+        let revision = handle.revision();
+        let ctl = SessionCtl::new_with_diagnostics(Arc::clone(&client.queue), handle.clone())
+            .expect("session ctl");
+        client.threads = Some(ThreadSet::new(ctl));
+
+        client.shutdown_threads();
+
+        assert!(handle.is_trace_capturing(), "teardown preserves capture");
+        assert!(
+            handle.trace_samples().is_empty(),
+            "old session samples are gone"
+        );
+        assert_eq!(handle.trace_mark_count(), 0, "old session marks are gone");
+        assert!(
+            handle
+                .state()
+                .lock()
+                .unwrap()
+                .server_trace_records
+                .is_empty(),
+            "old session server trace records are gone"
+        );
+        assert_ne!(handle.trace_epoch(), epoch, "teardown advances the epoch");
+        assert!(handle.revision() > revision);
     }
 
     #[test]

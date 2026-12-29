@@ -3,6 +3,30 @@
 //! makes: which canvas format to present in and how the CDF 5/3 decode path is
 //! chosen. Plain Rust: no browser needed to test them.
 
+use ghostframe_client_core::trace::TracePhase;
+
+/// One client stage phase recorded during a traced browser paint tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaintTraceMark {
+    pub phase: TracePhase,
+    pub at_us: u64,
+}
+
+/// Record one paint-tick phase when the caller requested marks. The clock
+/// closure is not evaluated on the normal (marks = None) path.
+pub fn trace_phase(
+    marks: &mut Option<&mut Vec<PaintTraceMark>>,
+    phase: TracePhase,
+    clock: &mut impl FnMut() -> u64,
+) {
+    if let Some(marks) = marks.as_deref_mut() {
+        marks.push(PaintTraceMark {
+            phase,
+            at_us: clock(),
+        });
+    }
+}
+
 /// What `paint_tick` knows when it decides whether to touch the GPU.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaintInputs {
@@ -167,5 +191,62 @@ mod tests {
         );
         assert_eq!(pick_canvas_format(&[Bgra8UnormSrgb]), Bgra8UnormSrgb);
         assert_eq!(pick_canvas_format(&[]), Rgba8Unorm);
+    }
+
+    #[test]
+    fn paint_trace_records_phases_and_reads_clock_only_when_requested() {
+        use ghostframe_client_core::trace::{TraceDecoder, TracePhase};
+        let ticks = std::cell::Cell::new(0u64);
+        let mut clock = || {
+            let next = ticks.get() + 1;
+            ticks.set(next);
+            100 + next
+        };
+        let mut none: Option<&mut Vec<PaintTraceMark>> = None;
+        trace_phase(
+            &mut none,
+            TracePhase::RenderStart { frame_seq: 1 },
+            &mut clock,
+        );
+        assert_eq!(ticks.get(), 0, "off path must not read the trace clock");
+
+        let mut marks = Vec::new();
+        let mut some = Some(&mut marks);
+        trace_phase(
+            &mut some,
+            TracePhase::DecodeStart {
+                frame_seq: 1,
+                decoder: TraceDecoder::GpuTile,
+            },
+            &mut clock,
+        );
+        trace_phase(
+            &mut some,
+            TracePhase::DecodeEnd {
+                frame_seq: 1,
+                decoder: TraceDecoder::GpuTile,
+            },
+            &mut clock,
+        );
+        assert_eq!(ticks.get(), 2);
+        assert_eq!(
+            marks,
+            vec![
+                PaintTraceMark {
+                    phase: TracePhase::DecodeStart {
+                        frame_seq: 1,
+                        decoder: TraceDecoder::GpuTile,
+                    },
+                    at_us: 101,
+                },
+                PaintTraceMark {
+                    phase: TracePhase::DecodeEnd {
+                        frame_seq: 1,
+                        decoder: TraceDecoder::GpuTile,
+                    },
+                    at_us: 102,
+                },
+            ]
+        );
     }
 }

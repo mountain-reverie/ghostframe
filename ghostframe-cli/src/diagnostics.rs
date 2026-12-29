@@ -12,9 +12,9 @@ use ghostframe_diagnostics::{
     AttrValue, Bundle, CaptureStatus, CollectionLease, ControlRequest, ControlResponse,
     DEFAULT_CAPTURE_TTL_MS, KeyValue, LogRecord, MAX_CAPTURE_TTL_MS, Metric, MetricKind,
     MetricPoint, Mode, Resource, ServerTraceEntry, ServerTraceEvent, ServerTraceRecord, Snapshot,
-    TokenTable, TraceEventKind, TraceJoinStats, TraceSample, build_traces_with_stats, bundle_salt,
-    logs_jsonl_line, metrics_jsonl_line, resource, send_unix, server_socket_path, socket_dir,
-    traces_jsonl_line,
+    TokenTable, TraceCodec, TraceDecoder, TraceEventKind, TraceJoinStats, TraceSample,
+    build_traces_with_stats, bundle_salt, logs_jsonl_line, metrics_jsonl_line, resource, send_unix,
+    server_socket_path, socket_dir, traces_jsonl_line,
 };
 use serde_json::Value;
 
@@ -910,6 +910,22 @@ fn trace_sample_from_json(value: &Value) -> Option<TraceSample> {
             Some(value) => json_u64(value),
         }
     };
+    let opt_u32 = |key: &str| -> Option<Option<u32>> {
+        match object.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(value) => Some(Some(json_u32(value)?)),
+        }
+    };
+    let codec = match object.get("client_codec") {
+        None | Some(Value::Null) => TraceCodec::Unknown,
+        Some(Value::String(s)) => TraceCodec::from_str(s)?,
+        Some(_) => return None,
+    };
+    let decoder = match object.get("client_decoder") {
+        None | Some(Value::Null) => TraceDecoder::Unknown,
+        Some(Value::String(s)) => TraceDecoder::from_str(s)?,
+        Some(_) => return None,
+    };
     Some(TraceSample {
         frame_seq,
         input_echo,
@@ -919,6 +935,16 @@ fn trace_sample_from_json(value: &Value) -> Option<TraceSample> {
         stages,
         captured_at_us: opt_time("captured_at_us")?,
         presented_at_us: opt_time("presented_at_us")?,
+        client: ghostframe_diagnostics::ClientStages {
+            receive_us: opt_u32("client_receive_us")?,
+            decode_queue_us: opt_u32("client_decode_queue_us")?,
+            decode_us: opt_u32("client_decode_us")?,
+            render_us: opt_u32("client_render_us")?,
+            present_us: opt_u32("client_present_us")?,
+            present_latch_us: opt_u32("client_present_latch_us")?,
+            codec,
+            decoder,
+        },
     })
 }
 
@@ -1044,10 +1070,13 @@ fn server_trace_event_from_json(value: &Value) -> Option<ServerTraceEvent> {
 
 fn merge_trace_samples(target: &mut Vec<TraceSample>, incoming: &[TraceSample]) {
     for sample in incoming {
-        let duplicate = target.iter().any(|existing| {
+        if let Some(existing) = target.iter_mut().find(|existing| {
             existing.frame_seq == sample.frame_seq && existing.input_echo == sample.input_echo
-        });
-        if !duplicate {
+        }) {
+            if sample.client.richness() > existing.client.richness() {
+                existing.client = sample.client;
+            }
+        } else {
             target.push(*sample);
         }
     }
@@ -3469,6 +3498,66 @@ mod tests {
             records[0].body.contains("width=1920"),
             "{:?}",
             records[0].body
+        );
+    }
+
+    fn parsed_client_sample(frame_seq: u32, input_echo: u32) -> TraceSample {
+        TraceSample {
+            frame_seq,
+            input_echo,
+            echo_source: 0,
+            total_us: 1_000,
+            server_us: 500,
+            stages: [300, 200],
+            captured_at_us: 1_000,
+            presented_at_us: 2_000,
+            client: ghostframe_diagnostics::ClientStages::default(),
+        }
+    }
+
+    #[test]
+    fn legacy_snapshot_parses_without_client_stages_and_reports_new_fields() {
+        let old = serde_json::json!({
+            "frame_seq": 1, "input_echo": 2, "total_us": 30,
+            "server_us": 10, "stages": [4, 5], "captured_at_us": 6,
+            "presented_at_us": 36
+        });
+        let s = trace_sample_from_json(&old).unwrap();
+        assert_eq!(s.client, ghostframe_diagnostics::ClientStages::default());
+        let new = serde_json::json!({
+            "frame_seq": 1, "input_echo": 2, "total_us": 30, "server_us": 10,
+            "stages": [4, 5], "captured_at_us": 6, "presented_at_us": 36,
+            "client_receive_us": 7, "client_decode_queue_us": 8,
+            "client_decode_us": 9, "client_render_us": 10, "client_present_us": 11,
+            "client_present_latch_us": 12, "client_codec": "h264",
+            "client_decoder": "ffmpeg"
+        });
+        let s = trace_sample_from_json(&new).unwrap();
+        assert_eq!(s.client.receive_us, Some(7));
+        assert_eq!(s.client.codec, TraceCodec::H264);
+        assert_eq!(s.client.decoder, TraceDecoder::Ffmpeg);
+        assert_eq!(
+            trace_sample_from_json(&serde_json::json!({
+                "frame_seq": 1, "input_echo": 2, "total_us": 30, "server_us": 10,
+                "client_receive_us": "bad"
+            })),
+            None
+        );
+    }
+
+    #[test]
+    fn merge_trace_samples_keeps_richer_client_stages_for_same_key() {
+        let mut target = vec![parsed_client_sample(42, 1000)];
+        let mut richer = parsed_client_sample(42, 1000);
+        richer.client.receive_us = Some(5);
+        merge_trace_samples(&mut target, &[richer]);
+        assert_eq!(target[0].client.receive_us, Some(5));
+        let poorer = parsed_client_sample(42, 1000);
+        merge_trace_samples(&mut target, &[poorer]);
+        assert_eq!(
+            target[0].client.receive_us,
+            Some(5),
+            "poorer must not erase stages"
         );
     }
 }

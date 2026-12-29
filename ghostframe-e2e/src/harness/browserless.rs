@@ -345,6 +345,10 @@ pub struct RunOptions {
     /// unsubscribes. `None` runs none, and `BrowserlessResult::client_stats`
     /// is then empty.
     pub stats: Option<crate::harness::stats_tap::StatsPlan>,
+    /// Enable local client diagnostics capture for the scene and expose the
+    /// in-flight client stage marks on the result. Off by default so other
+    /// scenes stay bit-identical.
+    pub trace_client: bool,
 }
 
 /// How long the harness's perfect decoder takes to answer for an access unit
@@ -716,6 +720,8 @@ pub struct BrowserlessResult {
     pub transport: ghostframe_lib::harness_api::TransportProbe,
     /// The client's own pre-FEC loss, loss-run histogram and recoveries.
     pub client_wire_loss: ghostframe_client_core::WireLossStats,
+    /// Client stage marks at the end of the scene (empty when capture was off).
+    pub client_trace_marks: ghostframe_client_core::trace::FrameTraceMarks,
     /// The client's FEC block counters (`requests`, `late_rows`, declines by cause).
     pub client_blocks: ghostframe_client_core::fec_rx::BlockStats,
     /// `(datagram frames quinn received, frames read by the application)` on
@@ -1423,6 +1429,7 @@ async fn run_inner(
         client_rx_datagrams: client_probe.rx_datagrams,
         client_cdf53: client_probe.cdf53,
         client_stats: client_probe.stats,
+        client_trace_marks: client_probe.trace_marks,
         nack_hit: emitter_stats.nack_hit,
         nack_miss: emitter_stats.nack_miss,
         loss_path_resends: emitter_stats.loss_path_resends,
@@ -1519,6 +1526,9 @@ async fn drive_session(
     rng_seed[..8].copy_from_slice(&seed.to_le_bytes());
     let mut client = ClientNet::with_rng_seed(cfg, now_us(base), rng_seed)
         .map_err(|e| anyhow!("seed {seed}: ClientNet::with_rng_seed failed: {e}"))?;
+    if opts.trace_client {
+        client.set_trace_capture(true, now_us(base));
+    }
     if opts.classical_kx {
         client = client.with_classical_key_exchange();
     }
@@ -2151,6 +2161,7 @@ async fn drive_session(
         rx_datagrams: client.datagram_rx_counts(),
         cdf53: client.cdf53_coverage_summary(),
         stats: stats_tap.map(|t| t.finish()).unwrap_or_default(),
+        trace_marks: client.trace_marks().clone(),
     };
     Ok((
         events,
@@ -2178,6 +2189,8 @@ pub struct ClientProbe {
     pub cdf53: ghostframe_client_core::cdf53_coverage::Cdf53CoverageSummary,
     /// What the stats tap saw; empty without `RunOptions::stats`.
     pub stats: crate::harness::stats_tap::StatsProbe,
+    /// Client stage marks at the end of the scene (empty when capture was off).
+    pub trace_marks: ghostframe_client_core::trace::FrameTraceMarks,
 }
 
 /// Encode and inject one `FrameScript`'s tiles as an `InjectedFrame`.
